@@ -172,6 +172,12 @@ class History:
                             (int(entry_id),)).fetchone()
         return Entry(*row) if row else None
 
+    def set_status(self, entry_id: int, status: str | None) -> bool:
+        with self._conn() as c:
+            cur = c.execute("UPDATE dictations SET status = ? WHERE id = ?",
+                            (status, int(entry_id)))
+            return cur.rowcount > 0
+
     def set_result(self, entry_id: int, raw: str, final: str,
                    status: str | None = STATUS_RETRIED) -> bool:
         """A saved take was transcribed after all: fill in its text and

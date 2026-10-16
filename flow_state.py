@@ -267,18 +267,31 @@ class FlowController:
             self._set(CARD, text, reason=reason)
             return True
 
-    def recovered(self, text: str) -> None:
+    def recovered(self, text: str) -> str:
         """A saved take transcribed after all (retry_queue): show it on a
         Copy card now if the widget is free, else once it is. Never
-        interrupts a take in progress."""
+        interrupts a take in progress. Takes recovered while a Recovered
+        card is up (or waiting) join that card, so the user sees one card,
+        not one per take (2026-10-16). Returns the card's whole text."""
         with self._lock:
             now = self._clock()
+            if self.state == CARD and self.reason == RECOVERED:
+                self._card_expires_at = now + CARD_WINDOW_S
+                merged = f"{self.text}\n\n{text}"
+                self._set(CARD, merged, reason=RECOVERED)
+                return merged
+            for q in self._queue:
+                if q.reason == RECOVERED and not q.failed:
+                    q.text = f"{q.text}\n\n{text}"
+                    q.expires_at = now + QUEUE_WINDOW_S
+                    return q.text
             if self.state == IDLE and not self._queue:
                 self._card_expires_at = now + CARD_WINDOW_S
                 self._set(CARD, text, reason=RECOVERED)
-                return
+                return text
             self._queue.append(_Queued(now + QUEUE_WINDOW_S, text=text, reason=RECOVERED))
             del self._queue[:-QUEUE_MAX]
+            return text
 
     def cancelled(self, audio: Any, target: Any) -> None:
         with self._lock:

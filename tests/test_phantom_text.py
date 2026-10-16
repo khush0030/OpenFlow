@@ -271,3 +271,48 @@ def test_unheard_takes_stay_out_of_stats_and_reliability(nd, env, tmp_path):
     rows = stats.load(tmp_path / "history.sqlite")
     assert [r.raw for r in rows] == ["hello world"]
     assert reliability.outcome(STATUS_NO_SPEECH) != reliability.FAILED
+
+
+# -- 6. a made-up word never comes back from a saved take (2026-10-16) ----------
+# A take that failed offline was retried from the widget, judged made up
+# ("Okay."), but its History row stayed 'failed'; auto-retry then ran it
+# again with no phantom check and showed "Okay." on a Recovered card.
+
+def _failed_take(nd, take):
+    nd.transcriber = Recording(result="")
+    nd.transcriber.error = RuntimeError("offline")
+    keyup(nd, take)
+    (row,) = nd.history.failed_takes()
+    return row
+
+
+def test_retried_take_judged_made_up_leaves_the_retry_queue(nd, env):
+    take = voice(room(0.9), 0.3, 0.15, rms=0.007)
+    row = _failed_take(nd, take)
+    ctx = nd._flow._retained.target
+    assert ctx.history_id == row.id
+    nd._unheard_row(take, ctx)
+    assert nd.history.get(row.id).status == STATUS_NO_SPEECH
+    assert nd.history.failed_takes() == []
+
+
+def test_auto_retry_drops_a_made_up_word(nd, env):
+    row = _failed_take(nd, voice(room(0.9), 0.3, 0.15, rms=0.007))
+    nd.transcriber = Recording(result="Okay.")
+    with pytest.raises(ValueError):
+        nd._ctl_retranscribe(row.id, auto=True)
+    assert nd.history.get(row.id).status == STATUS_NO_SPEECH
+    assert nd.history.failed_takes() == []
+
+
+def test_auto_retry_keeps_real_speech(nd, env):
+    row = _failed_take(nd, voice(room(2.5), 0.3, 1.5, rms=0.05))
+    nd.transcriber = Recording(result="Okay.")
+    out = nd._ctl_retranscribe(row.id, auto=True)
+    assert out["final"] == "Okay." and out["status"] == "retried"
+
+
+def test_history_transcribe_again_still_shows_a_quiet_word(nd, env):
+    row = _failed_take(nd, voice(room(0.9), 0.3, 0.15, rms=0.007))
+    nd.transcriber = Recording(result="Okay.")
+    assert nd._ctl_retranscribe(row.id)["final"] == "Okay."

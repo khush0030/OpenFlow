@@ -2086,7 +2086,14 @@ class Daemon:
         History row (status no_speech) that "Transcribe again" can run, in
         case it was a real, very quiet word. Never auto-retried."""
         ctx = self._save_take(audio, ctx)
-        if ctx.audio_path and not ctx.edit_mode and ctx.history_id is None:
+        if ctx.history_id is not None:
+            # A saved take retried from the widget: its row says 'failed',
+            # which auto-retry would pick up again (2026-10-16).
+            try:
+                self.history.set_status(ctx.history_id, STATUS_NO_SPEECH)
+            except Exception as e:
+                log_exception("daemon.takes", "could not mark the unheard take", e)
+        elif ctx.audio_path and not ctx.edit_mode:
             try:
                 hid = self._record_failed_take(
                     ctx.audio_path, audio.size / self.cfg["audio"]["sample_rate"],
@@ -2482,11 +2489,15 @@ class Daemon:
     # A hub "Transcribe again" waits this long for a dictation in progress.
     _RETRANSCRIBE_WAIT_S = 30.0
 
-    def _ctl_retranscribe(self, entry_id: int) -> dict:
+    def _ctl_retranscribe(self, entry_id: int, auto: bool = False) -> dict:
         """History "Transcribe again": run a saved take (status 'failed')
         through STT and cleanup in its own tone and language, fill in its
         row and drop the audio. No paste; the hub offers Copy / Paste again.
-        A failure leaves the row and the audio as they were."""
+        A failure leaves the row and the audio as they were.
+
+        auto: retry_queue is asking, not the user. A lone stock word from a
+        take with next to no speech is made up, as on key-up: the row turns
+        no_speech (History can still run it) and nothing is shown."""
         # Not "id": that key is the control request's own id.
         try:
             entry_id = int(entry_id)
@@ -2513,6 +2524,10 @@ class Daemon:
                 raise RuntimeError("Couldn't transcribe it just now — the audio is still saved") from None
             if not raw.strip():
                 raise ValueError("No speech found in this take")
+            if auto and is_phantom(raw, opts.keyterms) and low_energy(
+                    audio, sr, self._silence_threshold()):
+                self.history.set_status(e.id, STATUS_NO_SPEECH)
+                raise ValueError(f"likely made up ({raw!r}), not shown")
             final = self._post_process(raw, tone=tone, language=lang)
         finally:
             self._busy.release()

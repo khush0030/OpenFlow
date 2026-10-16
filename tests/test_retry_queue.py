@@ -167,13 +167,64 @@ def test_daemon_wiring_copies_and_never_pastes(monkeypatch):
         _net_up = staticmethod(lambda: True)
 
         @staticmethod
-        def _ctl_retranscribe(entry_id):
+        def _ctl_retranscribe(entry_id, auto=False):
+            assert auto, "auto-retry must ask for the phantom check"
             return {"id": entry_id, "raw": "r", "final": "Recovered words.", "status": "retried"}
     q = rq.for_daemon(D())
     q._clock = lambda: 10_000.0
     q.step()
     assert copied == ["Recovered words."]
     assert f.state == CARD and f.reason == RECOVERED
+
+
+def test_recovered_takes_share_one_card():
+    """Several takes recovered back to back: one card holding them all,
+    not a new card each time the last one is dismissed (2026-10-16)."""
+    f, _ = _flow()
+    assert f.recovered("first") == "first"
+    assert f.recovered("second") == "first\n\nsecond"
+    assert f.state == CARD and f.reason == RECOVERED and f.text == "first\n\nsecond"
+    f.dismiss()
+    f.tick()
+    assert f.state == IDLE
+
+
+def test_recovered_takes_waiting_for_the_widget_share_one_card():
+    f, _ = _flow()
+    f.processing()
+    f.recovered("a")
+    f.recovered("b")
+    f.done()
+    f.tick()
+    assert f.state == CARD and f.text == "a\n\nb"
+    f.dismiss()
+    f.tick()
+    assert f.state == IDLE
+
+
+def test_daemon_wiring_puts_every_recovered_take_on_the_clipboard(monkeypatch):
+    """A Recovered card on screen doesn't hold up the rest of the pass:
+    the next take joins that card (2026-10-16)."""
+    import paste
+    copied = []
+    monkeypatch.setattr(paste, "set_clipboard", lambda t: copied.append(t) or True)
+    f, _ = _flow()
+    texts = {1: "One.", 2: "Two."}
+
+    class D:
+        _flow = f
+        recorder = type("R", (), {"is_recording": False})()
+        history = type("H", (), {"failed_takes": lambda self, since: [E(1, 8_000.0), E(2, 8_001.0)]})()
+        _net_up = staticmethod(lambda: True)
+
+        @staticmethod
+        def _ctl_retranscribe(entry_id, auto=False):
+            return {"id": entry_id, "raw": "r", "final": texts[entry_id], "status": "retried"}
+    q = rq.for_daemon(D())
+    q._clock = lambda: 10_000.0
+    q.step()
+    assert copied[-1] == "One.\n\nTwo."
+    assert f.state == CARD and f.text == "One.\n\nTwo."
 
 
 def test_history_lists_failed_takes_oldest_first(tmp_path):

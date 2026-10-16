@@ -121,19 +121,23 @@ def for_daemon(d) -> AutoRetry:
     """AutoRetry wired to a Daemon: History's failed takes, its
     "Transcribe again", its network probe; recovered text goes on the
     clipboard and the widget shows it on a Copy card."""
-    from flow_state import IDLE
+    from flow_state import CARD, IDLE, RECOVERED
     from paste import set_clipboard
 
     def recovered(entry, text: str) -> None:
-        set_clipboard(text)
-        d._flow.recovered(text)
+        # The card holds every take recovered so far: so does the clipboard.
+        set_clipboard(d._flow.recovered(text))
 
     def idle() -> bool:
-        return d._flow.state == IDLE and not d.recorder.is_recording
+        # A Recovered card on screen isn't a dictation: go on, the next take
+        # joins it. Waiting for its dismissal popped a new card each time.
+        f = d._flow
+        free = f.state == IDLE or (f.state == CARD and f.reason == RECOVERED)
+        return free and not d.recorder.is_recording
 
     return AutoRetry(
         pending=lambda: d.history.failed_takes(since=time.time() - MAX_AGE_S),
-        retranscribe=d._ctl_retranscribe,
+        retranscribe=lambda entry_id: d._ctl_retranscribe(entry_id, auto=True),
         network_up=d._net_up,
         on_recovered=recovered,
         idle=idle)
