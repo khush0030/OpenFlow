@@ -28,6 +28,22 @@ READY_WAIT_S = 3.0
 Lookup = Callable[[str, str], "tuple[str | None, str | None, str | None]"]
 
 
+SECURITY = "/usr/bin/security"
+
+
+def read_shared(service: str, user: str, *, run=None) -> str | None:
+    """A key saved by save_shared, read through /usr/bin/security (on the
+    item's access list, and an Apple tool, so a rebuilt app isn't refused).
+    None if it isn't there or can't be read; never prompts."""
+    try:
+        p = (run or subprocess.run)([SECURITY, "find-generic-password", "-s", service,
+                                     "-a", user, "-w"],
+                                    text=True, capture_output=True, timeout=10)
+    except Exception:
+        return None
+    return (p.stdout or "").strip() or None if p.returncode == 0 else None
+
+
 def save_shared(service: str, user: str, key: str, *, run=None) -> bool:
     """Save a key to the Keychain readable by both this program and the
     installed app. keyring trusts only the program that saved it, so a key
@@ -40,8 +56,16 @@ def save_shared(service: str, user: str, key: str, *, run=None) -> bool:
         keyring.delete_password(service, user)
     except Exception:
         pass
-    trusted = {os.path.realpath(sys.executable), str(INSTALLED_APP)}
-    argv = ["/usr/bin/security", "add-generic-password", "-U", "-s", service, "-a", user]
+    try:   # an item keyring can't touch (made by `security` earlier)
+        (run or subprocess.run)([SECURITY, "delete-generic-password", "-s", service,
+                                 "-a", user], text=True, capture_output=True, timeout=10)
+    except Exception:
+        pass
+    # /usr/bin/security too: the app reads through it (read_shared). The
+    # app's own entry isn't enough: without a team ID its signature is a
+    # per-build hash, so each deploy was refused again.
+    trusted = {os.path.realpath(sys.executable), str(INSTALLED_APP), SECURITY}
+    argv = [SECURITY, "add-generic-password", "-U", "-s", service, "-a", user]
     for app in sorted(trusted):
         argv += ["-T", app]
     argv.append("-w")

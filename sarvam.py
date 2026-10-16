@@ -71,6 +71,13 @@ def lookup_api_key(
     except Exception as e:
         keychain_error = str(e) or type(e).__name__
         print(f"[sarvam] keyring read failed ({keyring_user}): {e}", flush=True)
+        # Saved by keys.save_shared: readable through /usr/bin/security even
+        # when this build's own signature is refused (2026-10-16).
+        import keys
+        key = keys.read_shared(KEYRING_SERVICE, keyring_user)
+        if key:
+            os.environ[api_key_env] = key
+            return key, "keychain", None
     for env_path in (
         os.path.expanduser("~/.openflow/.env"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),

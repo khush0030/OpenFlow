@@ -82,7 +82,7 @@ def test_save_shared_trusts_the_app_and_keeps_the_key_off_argv(monkeypatch):
     deleted = []
     monkeypatch.setattr(keyring, "delete_password", lambda s, u: deleted.append((s, u)))
     assert keys.save_shared("openflow", "groq_api_key", "gsk-1", run=sec) is True
-    (argv, stdin), = sec.calls
+    argv, stdin = sec.calls[-1]
     assert argv[0] == "/usr/bin/security" and "add-generic-password" in argv
     assert str(keys.INSTALLED_APP) in argv and os.path.realpath(sys.executable) in argv
     assert "gsk-1" not in argv and stdin == "gsk-1\ngsk-1\n"
@@ -113,3 +113,30 @@ def test_repair_resaves_the_stored_key(monkeypatch, store):
 def test_repair_without_a_key_says_so(monkeypatch, store):
     monkeypatch.setattr(keyring, "get_password", lambda s, u: None)
     assert run("key", "repair", "groq") == 1
+
+
+def test_save_shared_trusts_security_and_clears_an_old_item(monkeypatch):
+    sec = Security()
+    monkeypatch.setattr(keyring, "delete_password", lambda s, u: None)
+    keys.save_shared("openflow", "groq_api_key", "gsk-5", run=sec)
+    assert sec.calls[0][0][:2] == ["/usr/bin/security", "delete-generic-password"]
+    add = sec.calls[-1][0]
+    assert add[1] == "add-generic-password" and "/usr/bin/security" in add
+
+
+def test_read_shared():
+    ok = lambda argv, **kw: type("P", (), {"returncode": 0, "stdout": "gsk-6\n"})()
+    no = lambda argv, **kw: type("P", (), {"returncode": 44, "stdout": ""})()
+    assert keys.read_shared("openflow", "groq_api_key", run=ok) == "gsk-6"
+    assert keys.read_shared("openflow", "groq_api_key", run=no) is None
+
+
+def test_refused_keyring_read_falls_back_to_security(monkeypatch):
+    import sarvam
+    def refused(s, u):
+        raise RuntimeError("(-128, 'Keychain Access Denied')")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(sarvam, "load_env", lambda: None)
+    monkeypatch.setattr(keyring, "get_password", refused)
+    monkeypatch.setattr(keys, "read_shared", lambda s, u: "gsk-7")
+    assert sarvam.lookup_api_key("GROQ_API_KEY", "groq_api_key") == ("gsk-7", "keychain", None)
