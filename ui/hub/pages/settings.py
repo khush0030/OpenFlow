@@ -81,9 +81,9 @@ def keychain_read() -> str:
 
 
 def keychain_save(key: str) -> None:
-    import keyring
+    import keys
     from sarvam import KEYRING_SERVICE, KEYRING_USER
-    keyring.set_password(KEYRING_SERVICE, KEYRING_USER, key)
+    keys.save_shared(KEYRING_SERVICE, KEYRING_USER, key)
 
 
 def _env_files() -> list[Path]:

@@ -11,15 +11,50 @@ actually went wrong.
 """
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable
+
+from login_item import INSTALLED_APP
 
 LABELS = {"groq": "Groq", "anthropic": "Anthropic", "sarvam": "Sarvam"}
 # How long a dictation waits for the start-up read before going without.
 READY_WAIT_S = 3.0
 
 Lookup = Callable[[str, str], "tuple[str | None, str | None, str | None]"]
+
+
+def save_shared(service: str, user: str, key: str, *, run=None) -> bool:
+    """Save a key to the Keychain readable by both this program and the
+    installed app. keyring trusts only the program that saved it, so a key
+    saved from the repo's Python was refused to /Applications/OpenFlow.app
+    (-128) on every launch (2026-10-16). The item is made afresh with both
+    on its access list; the key goes to `security` on stdin, never argv.
+    False: `security` failed and keyring saved it (this program only)."""
+    import keyring
+    try:
+        keyring.delete_password(service, user)
+    except Exception:
+        pass
+    trusted = {os.path.realpath(sys.executable), str(INSTALLED_APP)}
+    argv = ["/usr/bin/security", "add-generic-password", "-U", "-s", service, "-a", user]
+    for app in sorted(trusted):
+        argv += ["-T", app]
+    argv.append("-w")
+    try:
+        p = (run or subprocess.run)(argv, input=f"{key}\n{key}\n", text=True,
+                                    capture_output=True, timeout=15)
+        if p.returncode == 0:
+            return True
+        print(f"[keys] security add-generic-password failed: {p.stderr}".strip(), flush=True)
+    except Exception as e:
+        print(f"[keys] security add-generic-password failed: {e}", flush=True)
+    keyring.set_password(service, user, key)
+    return False
 
 
 @dataclass(frozen=True)

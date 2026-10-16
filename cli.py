@@ -255,8 +255,34 @@ def _cmd_key_set(args: argparse.Namespace) -> int:
     if not key:
         print("No key entered; nothing changed.")
         return 1
-    keyring.set_password(KEYRING_SERVICE, FAST_PROVIDERS[args.provider]["keyring_user"], key)
+    import keys
+    if not keys.save_shared(KEYRING_SERVICE, FAST_PROVIDERS[args.provider]["keyring_user"], key):
+        print("Saved, but only for this program: the OpenFlow app may be refused it.")
     print(f"Saved. Restart OpenFlow to use {args.provider} for cleanup.")
+    return 0
+
+
+def _cmd_key_repair(args: argparse.Namespace) -> int:
+    """Re-save a stored key so the installed app may read it too (a key
+    saved before 2026-10-16 is readable only by the program that saved it).
+    Run it with that program, e.g. the repo's .venv/bin/python openflow.py."""
+    import keyring
+    import keys
+    from llm import FAST_PROVIDERS
+    from sarvam import KEYRING_SERVICE
+    user = FAST_PROVIDERS[args.provider]["keyring_user"]
+    try:
+        key = (keyring.get_password(KEYRING_SERVICE, user) or "").strip()
+    except Exception as e:
+        print(f"Couldn't read the {args.provider} key: {e}")
+        return 1
+    if not key:
+        print(f"No {args.provider} key stored. Use `openflow key set {args.provider}`.")
+        return 1
+    if not keys.save_shared(KEYRING_SERVICE, user, key):
+        print("Couldn't widen the key's access; it is saved as before.")
+        return 1
+    print(f"Done: OpenFlow.app can read the {args.provider} key. Restart OpenFlow.")
     return 0
 
 
@@ -401,7 +427,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     k = sub.add_parser("key", help="store a fast cleanup LLM key (groq, anthropic)")
     ksub = k.add_subparsers(dest="kcmd", required=True)
-    for name, fn in (("set", _cmd_key_set), ("clear", _cmd_key_clear)):
+    for name, fn in (("set", _cmd_key_set), ("clear", _cmd_key_clear),
+                     ("repair", _cmd_key_repair)):
         kp = ksub.add_parser(name)
         kp.add_argument("provider", choices=["groq", "anthropic"])
         kp.set_defaults(func=fn)
