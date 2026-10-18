@@ -39,7 +39,7 @@ MENU_MIC_DEFAULT = "System default"
 MENU_TONE = "Tone"
 MENU_HISTORY = "Transcript history"
 MENU_PASTE_LAST = "Paste last transcript"
-TONE_LABELS = {"raw": "Raw", "verbatim": "Verbatim", "casual": "Casual",
+TONE_LABELS = {"raw": "Raw", "verbatim": "Verbatim", "smart": "Smart", "casual": "Casual",
                "professional": "Professional", "email": "Email", "slack": "Slack",
                "bullets": "Bullet points"}
 MENU_POSITION = "Position"

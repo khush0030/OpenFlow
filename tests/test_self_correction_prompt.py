@@ -32,7 +32,7 @@ def test_rewriting_tones_carry_the_self_correction_rules(monkeypatch, mode):
 
 def test_every_rewriting_tone_is_covered():
     rewriting = {m for m, p in PROMPTS.items()
-                 if p and m in ("casual", "professional", "bullets", "email", "slack")}
+                 if p and m in ("smart", "casual", "professional", "bullets", "email", "slack")}
     assert rewriting == set(SELF_CORRECTION_TONES)
 
 

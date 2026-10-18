@@ -33,9 +33,11 @@ HISTORY_PATH = CONFIG_DIR / "history.sqlite"
 DEFAULTS: dict[str, Any] = {
     "general": {
         "auto_launch": False,
-        # User wants exact words preserved by default. "verbatim" only adds
-        # punctuation/capitalization, never rewords. F6 cycles to other modes.
-        "default_tone": "verbatim",
+        # "smart" keeps the speaker's words but drops fillers, repeats and
+        # false starts and fixes grammar slips and misheard names (2026-10-18:
+        # verbatim pasted every "uh" and seam artifact). "verbatim" still
+        # never rewords. F6 cycles to other modes.
+        "default_tone": "smart",
         "default_language": "auto",
         "hindi_script": "devanagari",
         # When true, ANY spoken language is converted to English text on paste.

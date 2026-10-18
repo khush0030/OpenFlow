@@ -42,7 +42,7 @@ DETAIL_MAX_W = 680                # reading measure of the detail column
 
 # Tones a dictation can be re-run as. Raw is left out: it skips cleanup, so
 # "rewriting" as raw would just hand back what was said.
-RERUN_TONES = ("casual", "professional", "email", "slack", "bullets", "verbatim")
+RERUN_TONES = ("smart", "casual", "professional", "email", "slack", "bullets", "verbatim")
 # Tones whose output may legitimately equal the raw text.
 _PLAIN_TONES = ("raw", "verbatim")
 

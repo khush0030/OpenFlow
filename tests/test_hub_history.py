@@ -111,7 +111,7 @@ def test_first_row_selected_and_detail_shown(hist):
     assert d.tag_texts() == ["Verbatim", "Auto language", "14.0 s · 7 words", "Slack"]
     # the entry's own tone (and raw) are not offered again
     assert "verbatim" not in d.rerun_chips and "raw" not in d.rerun_chips
-    assert set(d.rerun_chips) == {"casual", "professional", "email", "slack", "bullets"}
+    assert set(d.rerun_chips) == {"smart", "casual", "professional", "email", "slack", "bullets"}
 
 
 def test_select_other_row_updates_detail(hist):

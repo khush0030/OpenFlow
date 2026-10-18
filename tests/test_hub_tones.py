@@ -58,7 +58,7 @@ def make(ctx) -> TonesPage:
 
 
 def test_copy_matches_mockup():
-    assert [t[0] for t in TONES] == ["raw", "verbatim", "casual", "professional",
+    assert [t[0] for t in TONES] == ["raw", "verbatim", "smart", "casual", "professional",
                                      "email", "slack", "bullets"]
     assert dict((t[0], t[1]) for t in TONES)["bullets"] == "Bullet points"
     assert [l[0] for l in LANGUAGES] == ["auto", "en", "hi", "hi_roman", "hinglish",

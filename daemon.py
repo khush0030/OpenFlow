@@ -122,7 +122,7 @@ import sounds
 
 # Cycling order — preserve pre-refactor sequence.
 _TONE_CYCLE: list[ToneMode] = [
-    ToneMode.RAW, ToneMode.VERBATIM, ToneMode.CASUAL, ToneMode.PROFESSIONAL,
+    ToneMode.RAW, ToneMode.VERBATIM, ToneMode.SMART, ToneMode.CASUAL, ToneMode.PROFESSIONAL,
     ToneMode.BULLETS, ToneMode.EMAIL, ToneMode.SLACK,
 ]
 _LANG_CYCLE: list[LanguageMode] = [
@@ -631,6 +631,15 @@ class Daemon:
 
     # -- Pipeline pieces -------------------------------------------------
 
+    def _dictionary_keyterms(self) -> tuple[str, ...]:
+        """The dictionary's words as Saaras keyterms, so STT hears them
+        right instead of the fuzzy fix guessing afterwards."""
+        d = getattr(self, "dictionary", None)
+        if d is None:
+            return ()
+        terms = getattr(d, "terms", None) or ()
+        return tuple(screen_context.keyterms([t.canonical for t in terms]))
+
     def _stt_opts(self, tone: ToneMode | None = None,
                   language: LanguageMode | None = None) -> TranscribeOptions:
         """Map OpenFlow language mode → Saaras language_code + mode."""
@@ -648,6 +657,7 @@ class Daemon:
                 mode=mode,
                 sample_rate=sr,
                 silence_threshold=silence,
+                keyterms=self._dictionary_keyterms(),
             )
 
         # Global override: collapse every input language to English, except
@@ -795,6 +805,14 @@ class Daemon:
         corrected = self.dictionary.correct(raw, threshold=threshold)
         if screen_terms:
             corrected = screen_context.correct(corrected, list(screen_terms), threshold)
+        # Speech-recognition repairs before any model, so they hold whoever
+        # answers: mid-sentence full stops everywhere but Raw, and um / uh in
+        # the tones that rewrite.
+        tone_now = (tone or self.state.tone).value
+        if tone_now not in ("raw", "verbatim"):
+            corrected = formatting.drop_fillers(corrected)
+        if tone_now != "raw":
+            corrected = formatting.repair_seams(corrected)
 
         # Snippets (snippets.py): a dictation that is only a trigger pastes
         # the stored text; otherwise triggers ride through as placeholders
@@ -2215,7 +2233,8 @@ class Daemon:
                 print(f"[daemon] tone for {getattr(target, 'name', '?')}: {tone.value}", flush=True)
             opts = self._stt_opts(tone)
             if ctx.screen_terms and not ctx.edit_mode:
-                opts.keyterms = tuple(screen_context.keyterms(list(ctx.screen_terms)))
+                opts.keyterms = tuple(screen_context.keyterms(
+                    list(dict.fromkeys(opts.keyterms + tuple(ctx.screen_terms)))))
             try:
                 if ctx.stream is not None:
                     raw = self.transcriber.transcribe(audio, opts, stream=ctx.stream)

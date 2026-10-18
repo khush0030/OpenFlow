@@ -45,6 +45,8 @@ SEND_MIN_SAMPLES = 1024
 # Error codes / close codes that won't fix themselves on the next take:
 # bad parameter or account not enabled (4000), bad key (HTTP 401/403).
 _REJECT_CLOSE_CODES = {4000}
+# Saaras v4: at most 50 keyterms per session.
+KEYTERMS_MAX = 50
 _REJECT_HTTP = {400, 401, 403}
 
 
@@ -88,6 +90,63 @@ def _pcm16(block: np.ndarray) -> bytes:
 _END = object()
 
 
+# -- Joining utterances ---------------------------------------------------
+#
+# The realtime API cuts a take into utterances at pauses and finalises each
+# on its own, so the seams carry artifacts (history.sqlite, 2026-10):
+# "a two-line message. message and a link", "how edamame is actually.
+# Actually made", "not the discount. account code". A word said once lands
+# at the end of one utterance and the start of the next, and an utterance
+# that stops mid-sentence still gets a full stop.
+
+_SEAM_MAX_WORDS = 3
+_EDGE_PUNCT = ".,!?;:…\"'“”‘’"
+_STOP_PUNCT = ".,!?;:…"
+
+
+def _bare(word: str) -> str:
+    return word.strip(_EDGE_PUNCT).lower()
+
+
+def _overlap(lw: list[str], rw: list[str]) -> int:
+    """How many words (up to _SEAM_MAX_WORDS) end `lw` and start `rw` again."""
+    for n in range(min(_SEAM_MAX_WORDS, len(lw), len(rw)), 0, -1):
+        if [_bare(w) for w in lw[-n:]] != [_bare(w) for w in rw[:n]] or not _bare(rw[n - 1]):
+            continue
+        # One short word starting a new sentence is ordinary speech:
+        # "use it. It works" keeps both.
+        if n == 1 and rw[0][:1].isupper() and len(_bare(rw[0])) < 5:
+            continue
+        return n
+    return 0
+
+
+def _join_two(left: str, right: str) -> str:
+    lw, rw = left.split(), right.split()
+    n = _overlap(lw, rw)
+    if n:
+        # Keep the left copy, with the right copy's closing punctuation.
+        last = rw[n - 1]
+        lw[-1] = lw[-1].rstrip(_STOP_PUNCT) + last[len(last.rstrip(_STOP_PUNCT)):]
+        rw = rw[n:]
+    # The next utterance carries on mid-sentence: drop the seam's full stop.
+    if rw and rw[0][:1].islower() and lw[-1].endswith(".") and not lw[-1].endswith(".."):
+        lw[-1] = lw[-1][:-1]
+    return " ".join(lw + rw)
+
+
+def join_finals(parts) -> str:
+    """The utterances' final texts as one transcript, seams repaired."""
+    out = ""
+    for part in parts:
+        part = (part or "").strip()
+        if not part:
+            continue
+        out = _join_two(out, part) if out else part
+    return out.strip()
+
+
+
 class StreamingSession:
     def __init__(
         self,
@@ -99,6 +158,7 @@ class StreamingSession:
         sample_rate: int = 16000,
         silence_threshold: float | None = None,
         on_partial: Callable[[str], None] | None = None,
+        keyterms: tuple[str, ...] | list[str] = (),
         connect: Callable[[str, dict[str, str], float], Any] | None = None,
         url: str = REALTIME_URL,
     ) -> None:
@@ -106,6 +166,7 @@ class StreamingSession:
         self.mode = mode
         self.sample_rate = sample_rate
         self.on_partial = on_partial
+        self.keyterms = tuple(keyterms or ())
         self._api_key = api_key
         self._model = model
         self._connect = connect      # None: _ws_connect, looked up per call
@@ -190,7 +251,7 @@ class StreamingSession:
             raise StreamError(f"no final transcript {timeout:.1f}s after key-up")
         if self._error is not None:
             raise self._error
-        text = " ".join(t for _, t in sorted(self._finals.items()) if t).strip()
+        text = join_finals(t for _, t in sorted(self._finals.items()))
         return STTResult(transcript=text, language_code=self._language,
                          language_probability=self._language_prob,
                          request_id=self._request_id)
@@ -228,6 +289,10 @@ class StreamingSession:
             # Partials only when someone shows them; finals are the same.
             "stream_type": "balanced" if self.on_partial else "simulated",
         }
+        if self.keyterms and str(self._model).startswith("saaras:v4"):
+            # A JSON array; a comma list is refused (invalid_request).
+            params["keyterms"] = json.dumps(list(self.keyterms)[:KEYTERMS_MAX],
+                                            ensure_ascii=False)
         url = f"{self._url}?{urlencode(params)}"
         try:
             connect = self._connect or _ws_connect

@@ -1226,7 +1226,7 @@ class FlowApp(QObject):
         self.position = "right"
         self.appearance = "paper"
         self.hold_key = "cmd_r"
-        self.tone = "verbatim"   # ticks in the right-click menu
+        self.tone = "smart"      # ticks in the right-click menu
         self.mic = "default"
         self._hidden = False      # "Hide for 1 hour"
         self._unhide_timer = QTimer(self)

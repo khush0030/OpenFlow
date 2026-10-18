@@ -202,3 +202,32 @@ def test_break_paragraphs_keeps_existing_line_breaks():
     text = "Hi Rahul,\n\nThe deck is ready. It has ten slides.  Pricing is next. Thanks."
     out = f.break_paragraphs(text, [3])
     assert out == "Hi Rahul,\n\nThe deck is ready. It has ten slides.\n\nPricing is next. Thanks."
+
+
+# -- Speech-recognition repairs -----------------------------------------------
+
+@pytest.mark.parametrize("raw, out", [
+    ("not the discount. account code directly.", "not the discount account code directly."),
+    ("a two-line message. message and a link", "a two-line message and a link"),
+    ("how edamame is actually. Actually made.", "how edamame is actually made."),
+    ("use it. It works.", "use it. It works."),
+    ("Use e.g. the plan, etc. and more.", "Use e.g. the plan, etc. and more."),
+    ("Ask Dr. smith.", "Ask Dr. smith."),
+    ("Fine. Then go.", "Fine. Then go."),
+])
+def test_repair_seams(raw, out):
+    assert f.repair_seams(raw) == out
+
+
+@pytest.mark.parametrize("raw, out", [
+    ("Uh, the app is fine.", "The app is fine."),
+    ("And, um, the image that you made.", "And the image that you made."),
+    ("What is edamame? Um, what if.", "What is edamame? What if."),
+    ("Yes, err, maybe.", "Yes, maybe."),
+    ("line one\nUm, line two", "line one\nLine two"),
+    ("Ummm I think so.", "I think so."),
+    ("The hummus and the umbrella, uh-huh.", "The hummus and the umbrella, uh-huh."),
+    ("Hmm.", "Hmm."),                                     # nothing left: unchanged
+])
+def test_drop_fillers(raw, out):
+    assert f.drop_fillers(raw) == out

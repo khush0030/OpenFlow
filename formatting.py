@@ -296,3 +296,74 @@ def break_paragraphs(text: str, starts: list[int]) -> str:
         out.append("\n\n" if i in want else gap)
         out.append(sentence)
     return "".join(out)
+
+
+# -- Speech-recognition repairs (2026-10-18) -------------------------------
+# Deterministic fixes that run before any model, so they hold whichever
+# cleanup provider answers (or none).
+
+# A full stop followed by a lowercase word: speech recognition closed an
+# utterance mid-sentence ("not the discount. account code"). Saaras never
+# starts a real sentence in lowercase. Abbreviations keep their dot.
+_ABBREV = {"etc", "vs", "approx", "mr", "mrs", "ms", "dr", "st", "no", "jr", "sr", "ft"}
+_MID_STOP = re.compile(r"(?<![.\w])([A-Za-z][A-Za-z'’]+)\. (?=[a-z])")
+# The same word either side of a full stop: "message. message", "actually.
+# Actually made". One short word that starts a sentence ("it. It works") is
+# ordinary speech and stays.
+_STOP_REPEAT = re.compile(r"\b([A-Za-z][A-Za-z'’]*)\. (\1)\b", re.IGNORECASE)
+
+
+def repair_seams(text: str) -> str:
+    """Undo speech recognition's mid-sentence full stops and words doubled
+    across them. Keeps every word that was actually said."""
+    def repeat(m: re.Match) -> str:
+        second = m.group(2)
+        if second[:1].isupper() and len(second) < 5:
+            return m.group(0)
+        return m.group(1)
+    text = _STOP_REPEAT.sub(repeat, text)
+
+    def stop(m: re.Match) -> str:
+        if m.group(1).lower() in _ABBREV:
+            return m.group(0)
+        return m.group(1) + " "
+    return _MID_STOP.sub(stop, text)
+
+
+# Hesitation sounds only: never "like", "so", "basically" (those can carry
+# meaning; the cleanup model judges them).
+_FILLER = re.compile(
+    r"(?P<pre>[,;]?)[ \t]*(?<![\w'’-])(?:u+h+|u+m+|e+r+m+|e+r+|h+m+|a+h+|mm+)(?![\w'’-])"
+    r"(?P<post>[,.!?…]*)", re.IGNORECASE)
+_CAP = "\x00"     # marks a letter that now starts a sentence
+_CONJUNCTIONS = {"and", "but", "so", "or", "because", "then", "also"}
+
+
+def drop_fillers(text: str) -> str:
+    """Remove um / uh / er / hmm and tidy the punctuation and capitals
+    around them: "Uh, the app" -> "The app", "And, um, the image" -> "And the
+    image"."""
+    def sub(m: re.Match) -> str:
+        before = text[:m.start()].rstrip(" \t")
+        post = m.group("post").rstrip(",")
+        if post:
+            return post
+        # At a sentence start the next word takes the capital.
+        if not before or before[-1] == "\n":
+            return _CAP
+        if before[-1] in ".!?":
+            return " " + _CAP
+        # "Yes, um, maybe" keeps its comma; "And, um, the image" doesn't.
+        if m.group("pre") and m.group("post").startswith(","):
+            last = before.rstrip(",;").split()[-1:] or [""]
+            if last[0].lower() not in _CONJUNCTIONS:
+                return ","
+        return ""
+    out = _FILLER.sub(sub, text)
+    out = re.sub(_CAP + r"[\s,;]*([a-z])", lambda m: m.group(1).upper(), out).replace(_CAP, "")
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+([,.!?;:])", r"\1", out)
+    out = re.sub(r"([,;:])\s*([,.!?;:])", r"\2", out)       # ", ." -> "."
+    out = re.sub(r"(^|\n)[ \t]*[,;.]\s*", r"\1", out)        # leading ", "
+    out = re.sub(r"[ \t]+(\n|$)", r"\1", out)
+    return out.strip() if out.strip() else text

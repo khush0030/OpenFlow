@@ -191,3 +191,13 @@ def test_raw_app_tone_also_makes_stt_verbatim(daemon):
     tone = daemon._tone_for(PasteTarget(pid=3, name="Terminal"))
     assert tone == ToneMode.RAW
     assert daemon._stt_opts(tone).mode == "verbatim"
+
+
+def test_stt_opts_carry_the_dictionary_as_keyterms(daemon):
+    from dictionary import Dictionary, Term
+    daemon.dictionary = Dictionary(terms=[Term("Promunch"), Term("Supabase"), Term("x" * 80)])
+    assert daemon._stt_opts().keyterms == ("Promunch", "Supabase")   # too long: dropped
+
+
+def test_stt_opts_without_dictionary_terms_send_none(daemon):
+    assert daemon._stt_opts().keyterms == ()

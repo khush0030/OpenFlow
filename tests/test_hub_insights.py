@@ -120,11 +120,12 @@ def test_per_tone_breakdown_without_apps(tmp_path):
     page = make(path)
     assert page.breakdown_mode == "tone"
     labels = [r[0] for r in page.breakdown_rows]
-    assert len(labels) == 7
+    assert len(labels) == 8
     assert labels[:2] == ["Verbatim", "Email"]
-    assert set(labels) == {"Raw", "Verbatim", "Casual", "Professional", "Email", "Slack", "Bullet points"}
+    assert set(labels) == {"Raw", "Verbatim", "Smart", "Casual", "Professional", "Email", "Slack",
+                           "Bullet points"}
     assert page.breakdown_rows[0] == ("Verbatim", 2, 67)
-    assert "TONES USED · 2 OF 7" in page.breakdown_eyebrow.text()
+    assert "TONES USED · 2 OF 8" in page.breakdown_eyebrow.text()
     assert not page.breakdown_note.isHidden()
     assert "Per-app breakdown appears once" in page.breakdown_note.text()
 

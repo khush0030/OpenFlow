@@ -173,7 +173,7 @@ def test_pipeline_uses_the_daemon_path(pipeline):
     assert res.calls == 1
     system, user = fake.calls[-1]
     assert system.startswith(PROMPTS["professional"].strip()[:40])
-    assert user == ROWS[2]["raw"]
+    assert user == ROWS[2]["raw"].replace("Um so", "So")    # um/uh go before the model
 
 
 def test_pipeline_records_a_provider_failure_as_an_error(pipeline):

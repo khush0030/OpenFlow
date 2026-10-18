@@ -917,7 +917,7 @@ def test_menu_has_the_approved_items(fa, monkeypatch):
                           "Position", "Appearance", "Transcript history",
                           "Paste last transcript"]
     assert _labels(_sub(m, "Microphone")) == ["System default", "Mic A", "Mic B"]
-    assert len(_labels(_sub(m, "Tone"))) == 7
+    assert len(_labels(_sub(m, "Tone"))) == 8
 
 
 def test_menu_items_send_actions(fa, monkeypatch):

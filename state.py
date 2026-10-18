@@ -29,6 +29,7 @@ class ToneMode(str, Enum):
     # Pre-existing working values from daemon — preserved per RECON §5.
     RAW          = "raw"        # no AI cleanup; raw Saaras transcript
     VERBATIM     = "verbatim"   # punctuation only
+    SMART        = "smart"      # the default: your words, cleaned up
 
 
 class LanguageMode(str, Enum):

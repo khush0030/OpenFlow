@@ -41,6 +41,7 @@ _STATUS_FROM_RECORDING = {
 _TONE_LABEL = {
     ToneMode.RAW:          "Raw",
     ToneMode.VERBATIM:     "Verbatim",
+    ToneMode.SMART:        "Smart",
     ToneMode.CASUAL:       "Casual",
     ToneMode.PROFESSIONAL: "Professional",
     ToneMode.BULLETS:      "Bullet points",

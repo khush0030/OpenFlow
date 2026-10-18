@@ -342,6 +342,47 @@ def test_end_after_a_failed_connect_is_a_no_op():
         s.finish()
 
 
+def test_keyterms_go_as_a_json_array():
+    from urllib.parse import parse_qs, urlparse
+    ws, calls = FakeWS(), []
+    s = session(ws, connect=connector(ws, calls), keyterms=("Promunch", "Supabase"))
+    s.feed(LOUD)
+    s.finish()
+    q = parse_qs(urlparse(calls[0][0]).query)
+    assert json.loads(q["keyterms"][0]) == ["Promunch", "Supabase"]
+
+
+def test_no_keyterms_no_param_and_v3_never_gets_them():
+    for kw in ({}, {"keyterms": ("Promunch",), "model": "saaras:v3-realtime"}):
+        ws, calls = FakeWS(), []
+        s = session(ws, connect=connector(ws, calls), **kw)
+        s.feed(LOUD)
+        s.finish()
+        assert "keyterms" not in calls[0][0]
+
+
+def test_finals_with_a_seam_artifact_are_repaired():
+    ws = FakeWS(finals=("It had a two-line message.", "message and a link."))
+    s = session(ws)
+    s.feed(LOUD)
+    assert s.finish().transcript == "It had a two-line message and a link."
+
+
+@pytest.mark.parametrize("parts, out", [
+    (["a two-line message.", "message and a link"], "a two-line message and a link"),
+    (["how edamame is actually.", "Actually made."], "how edamame is actually made."),
+    (["not the discount.", "account code directly."], "not the discount account code directly."),
+    (["I can give,", "I can give you a code."], "I can give you a code."),
+    (["Hey team.", "Let me know."], "Hey team. Let me know."),
+    (["use it.", "It works."], "use it. It works."),          # a short word, new sentence
+    (["Done.", "Done."], "Done. Done."),
+    (["hello", "", "  "], "hello"),
+    ([], ""),
+])
+def test_join_finals(parts, out):
+    assert ss.join_finals(parts) == out
+
+
 def test_realtime_language_maps_unknown_to_auto():
     assert ss.realtime_language(None) == "auto"
     assert ss.realtime_language("unknown") == "auto"

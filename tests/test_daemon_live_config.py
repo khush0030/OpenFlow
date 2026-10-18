@@ -298,7 +298,7 @@ def test_choose_survives_a_failed_save(env, monkeypatch):
     d = make_daemon()
     d.choose_tone(ToneMode.CASUAL)
     assert d.state.tone == ToneMode.CASUAL and logged
-    assert d.cfg["general"]["default_tone"] == "verbatim"   # not mirrored
+    assert d.cfg["general"]["default_tone"] == "smart"   # not mirrored
 
 
 def test_widget_menu_tone_persists(env):

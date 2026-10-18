@@ -34,6 +34,8 @@ TONES = (
      "that's good bro now we have to go home"),
     ("verbatim", "Verbatim", "Your words, with punctuation and capitals.",
      "That's good, bro. Now we have to go home."),
+    ("smart", "Smart", "Your words, minus the ums, repeats and slips.",
+     "That's good, bro. Now we have to go home."),
     ("casual", "Casual", "Relaxed and tidy, keeps your voice.",
      "That's good, bro. Time to head home."),
     ("professional", "Professional", "Clear and polite, fillers removed.",

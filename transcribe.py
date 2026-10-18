@@ -31,7 +31,9 @@ class TranscribeOptions:
     # RMS below this is silence: leading/trailing silence is trimmed before
     # upload ([audio].silence_threshold). None leaves the audio as recorded.
     silence_threshold: float | None = None
-    # Saaras v4 keyterms: names on screen to bias recognition toward.
+    # Saaras v4 keyterms: dictionary words and names on screen to bias
+    # recognition toward (streaming gets the dictionary's; the screen is
+    # read after key-down).
     keyterms: tuple[str, ...] = ()
 
 
@@ -196,6 +198,7 @@ class Transcriber:
             sample_rate=opts.sample_rate,
             silence_threshold=opts.silence_threshold,
             on_partial=on_partial,
+            keyterms=opts.keyterms,
             **kw,
         ).start()
 
