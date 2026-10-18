@@ -105,7 +105,7 @@ import screen_context
 import command_mode
 from prompts import app_kind as prompts_app_kind
 from history import STATUS_FAILED, STATUS_NO_SPEECH, UNTRANSCRIBED, History
-from takes import TakeStore, network_up
+from takes import TakeStore, keep_for_review, network_up
 from state import DaemonState, RecordingState, ToneMode, LanguageMode
 from tray import TrayApp, Status
 from tray import _spawn_ui_subprocess as spawn_ui
@@ -657,7 +657,10 @@ class Daemon:
                 mode=mode,
                 sample_rate=sr,
                 silence_threshold=silence,
-                keyterms=self._dictionary_keyterms(),
+                # Never in translate mode: there Saaras makes keyterms up out
+                # of pauses and room noise ("Promunch.", "Mutha." on silent
+                # takes, 2026-10-18). Names get fixed after STT instead.
+                keyterms=() if mode == "translate" else self._dictionary_keyterms(),
             )
 
         # Global override: collapse every input language to English, except
@@ -883,7 +886,7 @@ class Daemon:
             corrected = formatting.apply_commands(corrected)
             extra["format_notes"] = formatting.notes(structure)
         try:
-            return done(self.ai.cleanup(
+            out = self.ai.cleanup(
                 corrected,
                 mode=m_tone,
                 context_app=self._context_app(target),
@@ -891,7 +894,7 @@ class Daemon:
                 glossary=glossary,
                 examples=self._style_examples(),
                 **extra,
-            ))
+            )
         except Exception as e:
             # Provider failover: no provider answered in its budget. Paste
             # the transcript as spoken, with the layout Python can do alone.
@@ -900,6 +903,19 @@ class Daemon:
             if structure:
                 corrected = formatting.format_local(corrected, email=email).text
             return done(corrected)
+        if m_tone == "smart":
+            # Smart never puts words in the speaker's mouth: a reply with a
+            # content word the transcript lacks is dropped for the local
+            # cleanup (fillers and seams already gone, layout by Python).
+            allowed = [t.canonical for t in getattr(self.dictionary, "terms", None) or ()]
+            extra_words = formatting.new_words(corrected, out, allowed + list(screen_terms))
+            if extra_words:
+                print(f"[daemon] cleanup added {len(extra_words)} word(s) not spoken — "
+                      "pasting the local cleanup", flush=True)
+                if structure:
+                    corrected = formatting.format_local(corrected, email=email).text
+                return done(corrected)
+        return done(out)
 
     # -- Hotkey callbacks ------------------------------------------------
 
@@ -2075,6 +2091,18 @@ class Daemon:
         path = store.save(audio, int(self.cfg["audio"]["sample_rate"]))
         return replace(ctx, audio_path=path) if path else ctx
 
+    def _keep_for_review(self, ctx: RunContext, *, raw: str, final: str, tone: str,
+                         stt_path, opts) -> None:
+        """[history] keep_audio: keep this landed take's audio and texts
+        (takes.keep_for_review) to replay it when words come out wrong."""
+        ctx = self._saved(ctx)
+        keep_for_review(ctx.audio_path, {
+            "ts": time.time(), "raw": raw, "final": final, "tone": tone,
+            "stt_path": stt_path, "language_code": getattr(opts, "language_code", None),
+            "mode": getattr(opts, "mode", None),
+            "keyterms": list(getattr(opts, "keyterms", ()) or ()),
+        })
+
     def _take_landed(self, ctx: RunContext) -> None:
         """The take's text was pasted or shown: drop its audio, once the
         write that kept it safe meanwhile has finished."""
@@ -2232,7 +2260,7 @@ class Daemon:
             if tone != self.state.tone:
                 print(f"[daemon] tone for {getattr(target, 'name', '?')}: {tone.value}", flush=True)
             opts = self._stt_opts(tone)
-            if ctx.screen_terms and not ctx.edit_mode:
+            if ctx.screen_terms and not ctx.edit_mode and opts.mode != "translate":
                 opts.keyterms = tuple(screen_context.keyterms(
                     list(dict.fromkeys(opts.keyterms + tuple(ctx.screen_terms)))))
             try:
@@ -2356,6 +2384,9 @@ class Daemon:
                 f"{k}={v:.2f}s" for k, v in timings.items()) + handoff
                 + f" stt_path={stt_path} cleanup={cleanup_provider}", flush=True)
             hist_cfg = {**cfg_mod.DEFAULTS["history"], **(self.cfg.get("history") or {})}
+            if hist_cfg.get("keep_audio") and not ctx.edit_mode:
+                self._keep_for_review(ctx, raw=raw, final=final, tone=tone.value,
+                                      stt_path=stt_path, opts=opts)
             # Pasted, or shown on a card / queued for one: the audio can go.
             self._take_landed(ctx)
             if ctx.history_id is not None:

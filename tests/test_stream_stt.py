@@ -500,3 +500,11 @@ def test_16ms_blocks_are_sent_in_64ms_messages_and_the_rest_at_end():
     assert sizes == [1024, 1024, 512]          # the remainder goes with the flush
     assert [m["event"] for m in ws.sent][-2:] == ["flush", "end"]
     assert ws.audio_samples() == 10 * 256
+
+
+def test_translate_mode_never_sends_keyterms():
+    ws, calls = FakeWS(), []
+    s = session(ws, connect=connector(ws, calls), keyterms=("Promunch",), mode="translate")
+    s.feed(LOUD)
+    s.finish()
+    assert "keyterms" not in calls[0][0]

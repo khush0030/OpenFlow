@@ -38,7 +38,8 @@ def test_history_disabled_saves_nothing_but_still_pastes(env):
 
 
 def test_history_defaults():
-    assert dm.cfg_mod.DEFAULTS["history"] == {"enabled": True, "size_cap": 500, "keep_days": 0}
+    assert dm.cfg_mod.DEFAULTS["history"] == {"enabled": True, "size_cap": 500, "keep_days": 0,
+                                              "keep_audio": False}
 
 
 # -- retention (Phase 4 data controls) ---------------------------------------

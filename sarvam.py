@@ -230,7 +230,8 @@ def speech_to_text(
     }
     # Names/terms to bias recognition toward (screen_context.py). Saaras v4
     # only: up to 50 terms, one JSON-encoded array in one form field.
-    if keyterms and model.startswith("saaras:v4"):
+    # Not in translate mode: keyterms come back as made-up words there.
+    if keyterms and mode != "translate" and model.startswith("saaras:v4"):
         data["keyterms"] = json.dumps(list(keyterms)[:50], ensure_ascii=False)
     files = {"file": ("clip.wav", wav_bytes, "audio/wav")}
     resp = _request_with_retry(

@@ -201,3 +201,37 @@ def test_stt_opts_carry_the_dictionary_as_keyterms(daemon):
 
 def test_stt_opts_without_dictionary_terms_send_none(daemon):
     assert daemon._stt_opts().keyterms == ()
+
+
+def test_smart_reply_with_an_unspoken_word_is_not_pasted(daemon):
+    daemon.ai.cleanup = lambda text, **kw: "Can you please send the invoice today?"
+    out = daemon._post_process("um can you send the invoice today", tone=ToneMode.SMART)
+    assert out == "Can you send the invoice today"          # local cleanup instead
+
+
+def test_smart_reply_that_only_drops_and_fixes_is_pasted(daemon):
+    daemon.ai.cleanup = lambda text, **kw: "Can you send the invoice today?"
+    out = daemon._post_process("um can you can you send the invoice today",
+                               tone=ToneMode.SMART)
+    assert out == "Can you send the invoice today?"
+
+
+def test_kept_take_moves_with_its_note(tmp_path):
+    import json
+    import takes
+    src = tmp_path / "takes" / "123-a.wav"
+    src.parent.mkdir()
+    src.write_bytes(b"RIFF")
+    kept = takes.keep_for_review(str(src), {"raw": "r", "final": "f"}, root=tmp_path / "kept")
+    assert kept == tmp_path / "kept" / "123-a.wav" and kept.exists() and not src.exists()
+    assert json.loads(kept.with_suffix(".json").read_text()) == {"raw": "r", "final": "f"}
+    assert takes.keep_for_review(None, {}) is None
+
+
+def test_translate_mode_never_sends_keyterms(daemon):
+    # Saaras invents keyterms out of silence in translate mode.
+    from dictionary import Dictionary, Term
+    daemon.dictionary = Dictionary(terms=[Term("Promunch")])
+    daemon.cfg["general"]["always_english_output"] = True
+    opts = daemon._stt_opts(language=LanguageMode.AUTO)
+    assert opts.mode == "translate" and opts.keyterms == ()

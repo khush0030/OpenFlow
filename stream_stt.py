@@ -289,7 +289,8 @@ class StreamingSession:
             # Partials only when someone shows them; finals are the same.
             "stream_type": "balanced" if self.on_partial else "simulated",
         }
-        if self.keyterms and str(self._model).startswith("saaras:v4"):
+        # Not in translate mode: keyterms come back as made-up words there.
+        if self.keyterms and self.mode != "translate" and str(self._model).startswith("saaras:v4"):
             # A JSON array; a comma list is refused (invalid_request).
             params["keyterms"] = json.dumps(list(self.keyterms)[:KEYTERMS_MAX],
                                             ensure_ascii=False)

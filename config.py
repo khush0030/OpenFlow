@@ -127,6 +127,10 @@ DEFAULTS: dict[str, Any] = {
         # Days to keep dictations (0 = forever); older rows are pruned on
         # every save and at daemon start (Settings › Privacy offers 90/30/7).
         "keep_days": 0,
+        # Keep the audio of the last takes that landed, with what STT heard
+        # and what was pasted (~/.openflow/kept, newest 50, a week at most),
+        # to replay them when words come out wrong. Local only.
+        "keep_audio": False,
     },
     "apps": {
         # Tell cleanup which app the text is for (prompts.CONTEXT_HINTS):

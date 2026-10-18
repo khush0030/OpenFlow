@@ -231,3 +231,16 @@ def test_repair_seams(raw, out):
 ])
 def test_drop_fillers(raw, out):
     assert f.drop_fillers(raw) == out
+
+
+@pytest.mark.parametrize("src, out, extra", [
+    ("Some words which I've not seen.", "Some words which I haven't seen.", []),
+    ("let me know how does that work", "Let me know how that works.", []),
+    ("So need to fix that", "So we need to fix that.", []),          # grammar word
+    ("use the Superbase CLI", "Use the Supabase CLI.", []),          # dictionary term
+    ("one is apples second is pears", "1. Apples\n2. Pears", []),    # list numbers
+    ("Can you basically create it", "Can you please create it?", ["please"]),
+    ("It can be something like, hi Angel", "Hi Angel, this is the message.", ["message"]),
+])
+def test_new_words(src, out, extra):
+    assert f.new_words(src, out, ["Supabase"]) == extra

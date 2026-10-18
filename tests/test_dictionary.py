@@ -56,3 +56,9 @@ def test_a_longer_window_never_swallows_the_next_word():
     d = Dictionary()
     d.add("Promunch", ["pro munch", "promanch"])
     assert d.correct("Pro Munch or Promanch, not Munch.") == "Promunch or Promunch, not Munch."
+
+
+def test_everyday_words_are_never_a_name():
+    d = Dictionary()
+    d.add("Shopify", ["shop if i"])
+    assert d.correct("So if I go there, shop if I.") == "So if I go there, Shopify."

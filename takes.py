@@ -115,6 +115,38 @@ class TakeStore:
         return removed
 
 
+KEPT_DIR = TAKES_DIR.parent / "kept"
+
+
+def keep_for_review(path: str | Path | None, info: dict,
+                    root: Path | str = KEPT_DIR) -> Path | None:
+    """Move a landed take's audio into `root` with a JSON note beside it
+    (what STT heard, what was pasted), then prune `root` like the take
+    store. Never raises; returns the kept WAV."""
+    if not path:
+        return None
+    try:
+        import json
+        src = Path(path)
+        if not src.exists():
+            return None
+        root = Path(root)
+        root.mkdir(parents=True, exist_ok=True)
+        dest = root / src.name
+        os.replace(src, dest)
+        dest.with_suffix(".json").write_text(json.dumps(info, ensure_ascii=False, indent=1))
+        store = TakeStore(root)
+        store.prune()
+        kept = {p.stem for p in store.paths()}
+        for note in root.glob("*.json"):
+            if note.stem not in kept:
+                note.unlink(missing_ok=True)
+        return dest
+    except Exception as e:
+        log_exception("takes", "could not keep a take for review", e)
+        return None
+
+
 def network_up(url: str, timeout: float = 1.5) -> bool:
     """Can we open a TCP connection to `url`'s host? Used after a failed
     transcription to tell "you're offline" from "the service failed"."""

@@ -10,6 +10,7 @@ from typing import Iterable
 from rapidfuzz import fuzz, process
 
 from config import DICT_PATH, ensure_dirs
+from formatting import GRAMMAR_WORDS
 
 
 @dataclass
@@ -141,6 +142,10 @@ class Dictionary:
             # swallow the extra word.
             same_size = by_size.get(len(covered_word_idxs))
             if not same_size:
+                return None
+            # Everyday words are never a misheard name: "so if I" is not
+            # "Shopify" (a hint once made it one, three times).
+            if all(tokens[k].lower() in GRAMMAR_WORDS for k in covered_word_idxs):
                 return None
             match = process.extractOne(phrase.lower(), same_size, scorer=fuzz.ratio)
             if match and match[1] >= threshold:

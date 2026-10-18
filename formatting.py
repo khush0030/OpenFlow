@@ -367,3 +367,63 @@ def drop_fillers(text: str) -> str:
     out = re.sub(r"(^|\n)[ \t]*[,;.]\s*", r"\1", out)        # leading ", "
     out = re.sub(r"[ \t]+(\n|$)", r"\1", out)
     return out.strip() if out.strip() else text
+
+
+# -- No new words (Smart) -----------------------------------------------------
+# Smart may drop words and fix grammar, never put words in the speaker's
+# mouth (2026-10-18: "never pick up words that I'm not saying"). A reply
+# with a content word the transcript doesn't have is not pasted.
+
+# What a grammar fix may add: articles, pronouns, auxiliaries, prepositions,
+# conjunctions. Nothing that carries meaning of its own.
+GRAMMAR_WORDS = frozenset("""
+a an the this that these those it its it's i me my we us our you your he him
+his she her they them their there here who whom whose which what
+am is are was were be been being do does did have has had will would shall
+should can could may might must not no
+to of in on at by for from with into onto about as than then so and or but
+if because while when where how also too very just
+""".split())
+
+_CONTRACTIONS = (("n't", " not"), ("'ve", " have"), ("'re", " are"), ("'ll", " will"),
+                 ("'m", " am"), ("'d", " would"), ("'s", ""))
+_IRREGULAR = {"won't": "will not", "can't": "can not", "cannot": "can not",
+              "shan't": "shall not", "ain't": "am not"}
+_WORD = re.compile(r"[0-9]+(?:[.,][0-9]+)*|[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
+
+
+def _stem(w: str) -> str:
+    for suf in ("ing", "ed", "es", "ly", "s"):
+        if len(w) - len(suf) >= 3 and w.endswith(suf):
+            return w[: -len(suf)]
+    return w
+
+
+def _word_set(text: str) -> list[str]:
+    out: list[str] = []
+    for tok in _WORD.findall((text or "").replace("’", "'").lower()):
+        tok = _IRREGULAR.get(tok, tok)
+        for suf, rep in _CONTRACTIONS:
+            if tok.endswith(suf) and len(tok) > len(suf):
+                tok = tok[: -len(suf)] + rep
+                break
+        out.extend(tok.split())
+    return out
+
+
+def new_words(source: str, output: str, allowed=()) -> list[str]:
+    """Content words in `output` that `source` never said: not in the
+    source (by crude stem), not a grammar word, not an allowed term (the
+    dictionary, names on screen)."""
+    have = {_stem(w) for w in _word_set(source)}
+    for term in allowed or ():
+        have.update(_stem(w) for w in _word_set(term))
+    seen, extra = set(), []
+    for w in _word_set(output):
+        if w.isdigit() and int(w) <= 20:     # list numbering ("1. ", "2. ")
+            continue
+        if w in GRAMMAR_WORDS or _stem(w) in have or w in seen:
+            continue
+        seen.add(w)
+        extra.append(w)
+    return extra
