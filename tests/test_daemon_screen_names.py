@@ -144,7 +144,8 @@ def post(env, monkeypatch, tmp_path):
     monkeypatch.setattr(dm, "get_active_app", lambda: None)
     d = make_daemon()
     del d._post_process                      # the real one
-    d.cfg.update({"snippets": {"enabled": False}, "formatting": {"auto": False}})
+    d.cfg.update({"snippets": {"enabled": False},
+                  "formatting": {"auto": False, "verbatim_grammar": False}})
     d.ai = FakeAI()
     d.dictionary = FakeDictionary()
     d.snippets = Snippets.load(tmp_path / "snippets.json")

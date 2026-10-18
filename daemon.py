@@ -779,6 +779,31 @@ class Daemon:
         print("[daemon] formatting changed words — pasting unformatted", flush=True)
         return src
 
+    def _verbatim_grammar(self, text: str, target, language: str,
+                          screen_terms: tuple[str, ...] = ()) -> str:
+        """Verbatim's punctuation and grammar pass ([formatting]
+        verbatim_grammar): one model call, kept only if it put in no
+        content word the speaker didn't say and dropped at most a couple
+        (grammar fixes like "how does that work" -> "how that works")."""
+        fmt = {**cfg_mod.DEFAULTS["formatting"], **(self.cfg.get("formatting") or {})}
+        if not fmt.get("verbatim_grammar", True) or len(text.split()) <= 3:
+            return text
+        try:
+            out = self.ai.cleanup(text, mode="verbatim_grammar",
+                                  context_app=self._context_app(target), language=language)
+        except Exception as e:
+            log_exception("daemon.pipeline", "grammar pass failed — pasting the transcript", e)
+            return text
+        out = (out or "").strip()
+        allowed = [t.canonical for t in getattr(self.dictionary, "terms", None) or ()]
+        added = formatting.new_words(text, out, allowed + list(screen_terms))
+        dropped = formatting.dropped_words(text, out)
+        if not out or added or dropped > max(2, len(text.split()) // 15):
+            print(f"[daemon] grammar pass changed too much (+{len(added)} / -{dropped} "
+                  "words) — pasting the transcript", flush=True)
+            return text
+        return out
+
     def _paragraphs_verbatim(self, src: str) -> str:
         """Paragraph breaks in a long verbatim dictation: the model names the
         sentences that start a paragraph, Python inserts the breaks
@@ -865,6 +890,7 @@ class Daemon:
                 email = prompts_app_kind(self._context_app(target)) == "email"
             structure = formatting.detect(corrected, email=email)
         if m_tone == "verbatim":
+            corrected = self._verbatim_grammar(corrected, target, m_lang, screen_terms)
             if structure:
                 return done(self._format_verbatim(corrected, email=email))
             return done(corrected)

@@ -32,7 +32,7 @@ EXAMPLE_IN = "that's good bro now we have to go home"
 TONES = (
     ("raw", "Raw", "Exactly what speech-to-text heard. No clean-up.",
      "that's good bro now we have to go home"),
-    ("verbatim", "Verbatim", "Your words, with punctuation and capitals.",
+    ("verbatim", "Verbatim", "Your words, with punctuation and grammar fixed.",
      "That's good, bro. Now we have to go home."),
     ("smart", "Smart", "Your words, minus the ums, repeats and slips.",
      "That's good, bro. Now we have to go home."),

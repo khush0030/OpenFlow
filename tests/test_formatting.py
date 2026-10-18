@@ -244,3 +244,9 @@ def test_drop_fillers(raw, out):
 ])
 def test_new_words(src, out, extra):
     assert f.new_words(src, out, ["Supabase"]) == extra
+
+
+def test_dropped_words():
+    assert f.dropped_words("how does that work", "How that works.") == 1
+    assert f.dropped_words("I can give, I can give you", "I can give you") == 3
+    assert f.dropped_words("fine as is", "Fine as is.") == 0

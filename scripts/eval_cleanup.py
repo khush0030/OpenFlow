@@ -428,6 +428,8 @@ def estimate_calls(items, cfg: dict | None) -> int:
         structure = formatting.detect(text) if auto else None
         if tone == "verbatim":
             n += bool(structure) and bool(formatting.format_local(text).model_tasks)
+            if (full.get("formatting") or {}).get("verbatim_grammar", True):
+                n += len(text.split()) > 3          # the grammar pass
         else:
             n += bool(structure) or tone == "bullets" or len(text.split()) > skip
     return n

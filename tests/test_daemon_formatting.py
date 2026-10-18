@@ -80,7 +80,8 @@ def daemon(monkeypatch, tmp_path):
     monkeypatch.setattr(dm, "get_active_app", lambda: None)
     d = object.__new__(dm.Daemon)
     d.cfg = {"general": {}, "dictionary": {"fuzzy_threshold": 85, "inject_into_cleanup": False},
-             "snippets": {"enabled": True}, "formatting": {"auto": True}}
+             "snippets": {"enabled": True},
+             "formatting": {"auto": True, "verbatim_grammar": False}}
     d.state = DaemonState(tone=ToneMode.VERBATIM, language=LanguageMode.EN)
     d.ai = FakeAI()
     d.dictionary = FakeDictionary()
@@ -252,7 +253,7 @@ def test_cleanup_appends_format_notes(monkeypatch):
 # -- Config ---------------------------------------------------------------------------------
 
 def test_default_is_on():
-    assert cfg_mod.DEFAULTS["formatting"] == {"auto": True}
+    assert cfg_mod.DEFAULTS["formatting"] == {"auto": True, "verbatim_grammar": True}
 
 
 def test_toggle_applies_live(daemon):
@@ -260,7 +261,7 @@ def test_toggle_applies_live(daemon):
     new = copy.deepcopy(cfg_mod.DEFAULTS)
     new["formatting"]["auto"] = False
     ch = plan_changes(old, new)
-    assert ch.formatting == {"auto": False} and ch
+    assert ch.formatting == {"auto": False, "verbatim_grammar": True} and ch
     assert plan_changes(old, copy.deepcopy(old)).formatting is None
     daemon.cfg = copy.deepcopy(old)
     daemon._apply_config(new)

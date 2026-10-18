@@ -235,3 +235,28 @@ def test_translate_mode_never_sends_keyterms(daemon):
     daemon.cfg["general"]["always_english_output"] = True
     opts = daemon._stt_opts(language=LanguageMode.AUTO)
     assert opts.mode == "translate" and opts.keyterms == ()
+
+
+def _verbatim(daemon, reply):
+    daemon.ai.cleanup = lambda text, mode=None, **kw: reply if mode == "verbatim_grammar" else text
+    return daemon._post_process("let me know how does that work for the team", tone=ToneMode.VERBATIM)
+
+
+def test_verbatim_fixes_grammar_and_punctuation(daemon):
+    assert _verbatim(daemon, "Let me know how that works for the team.") == \
+        "Let me know how that works for the team."
+
+
+def test_verbatim_grammar_pass_never_adds_a_word(daemon):
+    assert _verbatim(daemon, "Please let me know how that works for the whole team.") == \
+        "let me know how does that work for the team"
+
+
+def test_verbatim_grammar_pass_never_drops_much(daemon):
+    assert _verbatim(daemon, "Let me know.") == "let me know how does that work for the team"
+
+
+def test_verbatim_grammar_pass_can_be_turned_off(daemon):
+    daemon.cfg["formatting"] = {"verbatim_grammar": False}
+    assert _verbatim(daemon, "Let me know how that works for the team.") == \
+        "let me know how does that work for the team"

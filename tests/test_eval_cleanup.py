@@ -160,7 +160,8 @@ ROWS = [
 @pytest.fixture
 def pipeline():
     fake = FakeProvider()
-    return ev.Pipeline(fake, cfg={"formatting": {"auto": True}}, sleep=lambda s: None), fake
+    return ev.Pipeline(fake, cfg={"formatting": {"auto": True, "verbatim_grammar": False}},
+                       sleep=lambda s: None), fake
 
 
 def test_pipeline_uses_the_daemon_path(pipeline):
@@ -217,7 +218,7 @@ def test_plan_own_tone_plus_replays():
 def test_estimate_calls():
     items = ev.plan(ROWS, ev.DEFAULT_TONES)
     # verbatim e1, e2 and e3 need no model; every other tone does.
-    assert ev.estimate_calls(items, {"formatting": {"auto": True}}) == 3 * 4
+    assert ev.estimate_calls(items, {"formatting": {"auto": True, "verbatim_grammar": False}}) == 3 * 4
 
 
 def test_cost_guard():
@@ -299,7 +300,8 @@ def test_main_runs_end_to_end_and_writes_a_scores_only_run(tmp_path, monkeypatch
     data.write_text("".join(json.dumps(r) + "\n" for r in ROWS))
     fake = FakeProvider()
     monkeypatch.setattr(ev, "make_provider", lambda name, cfg: fake)
-    monkeypatch.setattr(ev, "_read_config", lambda: {"formatting": {"auto": True}})
+    monkeypatch.setattr(ev, "_read_config",
+                        lambda: {"formatting": {"auto": True, "verbatim_grammar": False}})
     runs = tmp_path / "runs"
     assert ev.main(["--set", str(data), "--runs", str(runs), "--yes"]) == 0
     [out] = list(runs.glob("*.json"))
@@ -314,7 +316,8 @@ def test_main_show_prints_failing_text_only_when_asked(tmp_path, monkeypatch, ca
     data.write_text(json.dumps(ROWS[2]) + "\n")
     fake = FakeProvider(reply=lambda s, u: "We should ship it to Priya.")
     monkeypatch.setattr(ev, "make_provider", lambda name, cfg: fake)
-    monkeypatch.setattr(ev, "_read_config", lambda: {"formatting": {"auto": True}})
+    monkeypatch.setattr(ev, "_read_config",
+                        lambda: {"formatting": {"auto": True, "verbatim_grammar": False}})
     args = ["--set", str(data), "--runs", str(tmp_path / "r"), "--yes", "--tones", "own"]
     ev.main(args)
     assert "Priya" not in capsys.readouterr().out
@@ -337,7 +340,8 @@ def test_main_model_override(tmp_path, monkeypatch):
     data.write_text(json.dumps(ROWS[0]) + "\n")
     fake = FakeProvider()
     monkeypatch.setattr(ev, "make_provider", lambda name, cfg: fake)
-    monkeypatch.setattr(ev, "_read_config", lambda: {"formatting": {"auto": True}})
+    monkeypatch.setattr(ev, "_read_config",
+                        lambda: {"formatting": {"auto": True, "verbatim_grammar": False}})
     runs = tmp_path / "runs"
     ev.main(["--set", str(data), "--runs", str(runs), "--yes", "--model", "other-2"])
     [out] = list(runs.glob("*.json"))

@@ -411,6 +411,15 @@ def _word_set(text: str) -> list[str]:
     return out
 
 
+def dropped_words(source: str, output: str) -> int:
+    """How many of the source's words are gone from `output` (by crude
+    stem, counted with multiplicity)."""
+    from collections import Counter
+    left = Counter(_stem(w) for w in _word_set(source))
+    left.subtract(Counter(_stem(w) for w in _word_set(output)))
+    return sum(n for n in left.values() if n > 0)
+
+
 def new_words(source: str, output: str, allowed=()) -> list[str]:
     """Content words in `output` that `source` never said: not in the
     source (by crude stem), not a grammar word, not an allowed term (the

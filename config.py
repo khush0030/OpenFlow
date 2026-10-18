@@ -152,6 +152,10 @@ DEFAULTS: dict[str, Any] = {
         # in long dictation, email greeting/sign-off lines. Verbatim keeps
         # every word and only calls a model when Python can't do the layout.
         "auto": True,
+        # Verbatim also fixes punctuation, capitals and clear grammar slips
+        # with one model call (prompts "verbatim_grammar"), guarded so no
+        # unspoken word is pasted. Off: Saaras's punctuation as it came.
+        "verbatim_grammar": True,
     },
     "context": {
         # Names on screen (screen_context.py): at key-down, read the front
