@@ -48,3 +48,11 @@ if __name__ == "__main__":
     test_no_false_positives()
     test_initial_prompt()
     print("dictionary tests OK")
+
+
+def test_a_longer_window_never_swallows_the_next_word():
+    # "pro munch or" scores 86 against the hint "pro munch": the 3-word
+    # window used to replace all three words and drop "or".
+    d = Dictionary()
+    d.add("Promunch", ["pro munch", "promanch"])
+    assert d.correct("Pro Munch or Promanch, not Munch.") == "Promunch or Promunch, not Munch."

@@ -113,6 +113,9 @@ class Dictionary:
 
         if not choices:
             return text
+        by_size: dict[int, list[str]] = {}
+        for key in choices:
+            by_size.setdefault(len(key.split()), []).append(key)
 
         # Token-by-token + bigram pass.
         tokens = self._WORD_RE.findall(text)
@@ -133,7 +136,13 @@ class Dictionary:
             phrase = "".join(phrase_tokens).strip()
             if not phrase:
                 return None
-            match = process.extractOne(phrase.lower(), list(choices.keys()), scorer=fuzz.ratio)
+            # Only entries of the same word count: a 3-word window scored
+            # against a 2-word hint ("pro munch or" ~ "pro munch", 86) would
+            # swallow the extra word.
+            same_size = by_size.get(len(covered_word_idxs))
+            if not same_size:
+                return None
+            match = process.extractOne(phrase.lower(), same_size, scorer=fuzz.ratio)
             if match and match[1] >= threshold:
                 canonical = choices[match[0]]
                 first = covered_word_idxs[0]
