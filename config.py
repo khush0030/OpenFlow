@@ -180,6 +180,12 @@ DEFAULTS: dict[str, Any] = {
         # punctuation already holds there (history 2026-10: 93% of grammar
         # passes on <= 9 words kept every word), and the call costs ~0.65 s.
         "grammar_skip_words": 9,
+        # ...and for a take ElevenLabs transcribed in its clean mode ([stt]
+        # elevenlabs_clean): it already punctuates and drops fillers, and on
+        # 30 such takes (2026-11-17..23) the pass returned the text unchanged
+        # 21 times and only added commas in most of the rest, for 0.3-1 s
+        # after key-up. True: run it anyway.
+        "grammar_on_clean_stt": False,
     },
     "context": {
         # Names on screen (screen_context.py): at key-down, read the front

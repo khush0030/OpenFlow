@@ -274,3 +274,79 @@ def test_short_verbatim_take_with_a_stumble_still_gets_the_grammar_call(daemon):
     daemon.ai.cleanup = lambda text, mode=None, **kw: "It is very slow."
     assert daemon._post_process("The it is very slow.", tone=ToneMode.VERBATIM) == \
         "It is very slow."
+
+
+def test_clean_elevenlabs_take_skips_the_grammar_call(daemon):
+    # ElevenLabs' clean mode already punctuates: no model call after key-up.
+    calls = []
+    daemon.ai.cleanup = lambda text, mode=None, **kw: calls.append(mode) or "Changed."
+    text = "let me know how does that work for the team"
+    assert daemon._post_process(text, tone=ToneMode.VERBATIM, clean_stt=True) == text
+    assert calls == []
+
+
+def test_clean_elevenlabs_take_still_gets_local_layout(daemon):
+    out = daemon._post_process("Things I need: milk, eggs, bread and coffee.",
+                               tone=ToneMode.VERBATIM, clean_stt=True)
+    assert out == "Things I need:\n- Milk\n- Eggs\n- Bread\n- Coffee"
+
+
+def test_clean_elevenlabs_take_cancels_its_prefetch(daemon):
+    class Prefetch:
+        cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+
+        def result(self, *a, **k):
+            raise AssertionError("prefetch used on a clean take")
+    pf = Prefetch()
+    daemon._post_process("let me know how does that work for the team",
+                         tone=ToneMode.VERBATIM, clean_stt=True, prefetch=pf)
+    assert pf.cancelled
+
+
+def test_grammar_on_clean_stt_runs_the_pass_anyway(daemon):
+    daemon.cfg["formatting"] = {"grammar_on_clean_stt": True}
+    daemon.ai.cleanup = lambda text, mode=None, **kw: (
+        "Let me know how that works for the team." if mode == "verbatim_grammar" else text)
+    assert daemon._post_process("let me know how does that work for the team",
+                                tone=ToneMode.VERBATIM, clean_stt=True) == \
+        "Let me know how that works for the team."
+
+
+def test_slow_grammar_call_is_abandoned_at_the_cap(daemon, monkeypatch):
+    import threading
+    import time
+    import daemon as dm
+    import llm
+    monkeypatch.setattr(dm, "VERBATIM_CALL_CAP_S", 0.05)
+    monkeypatch.setattr(dm, "VERBATIM_CALL_CAP_PER_K_S", 0.0)
+    monkeypatch.setattr(dm, "log_exception", lambda *a, **k: None)
+    release = threading.Event()
+
+    def slow(text, mode=None, **kw):
+        release.wait(2)
+        return "Late."
+    daemon.ai.cleanup = slow
+    text = "let me know how does that work for the team"
+    llm.trace_start()
+    t0 = time.monotonic()
+    try:
+        assert daemon._post_process(text, tone=ToneMode.VERBATIM) == text
+        assert time.monotonic() - t0 < 1.0
+        assert llm.trace_result() == "none"
+    finally:
+        release.set()
+
+
+def test_capped_call_carries_the_provider_back(monkeypatch):
+    import daemon as dm
+    import llm
+
+    def call():
+        llm.trace_note("groq")
+        return "ok"
+    llm.trace_start()
+    assert dm._capped_call(call, "x", "t") == "ok"
+    assert llm.trace_result() == "groq"

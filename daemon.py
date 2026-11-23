@@ -95,6 +95,7 @@ import groq_stt
 import keys
 import retry_queue
 import llm
+from failover import call_with_deadline
 from sarvam import STT_URL, warm
 from dictionary import Dictionary
 from autolearn import AutoLearner, Correction, PasteWatch
@@ -341,6 +342,35 @@ class _PastePrefetch:
 # A prefetch not finished by paste time is waited on this long, then ignored
 # (the paste reads for itself, as before).
 PREFETCH_WAIT_S = 0.1
+
+# Verbatim's model calls (grammar pass, list / paragraph layout) are polish:
+# the transcript is already usable. Each gets this long (plus a bit per 1000
+# characters), then the text goes out as it is. Without a cap the failover
+# chain (Groq 2.5 s -> Anthropic -> Sarvam 4 s) held takes 2-5.5 s on a bad
+# network (events.jsonl, 2026-11-21); healthy calls answer in 0.2-1 s.
+VERBATIM_CALL_CAP_S = 1.5
+VERBATIM_CALL_CAP_PER_K_S = 0.5
+
+
+def _capped_call(fn, text: str, name: str):
+    """fn() under Verbatim's cap. The LLM trace (history cleanup_provider)
+    is per thread, so the worker's provider is noted back on the caller's."""
+    def work():
+        llm.trace_start()
+        try:
+            return fn(), llm.trace_result()
+        except BaseException:
+            llm.trace_result()
+            raise
+    limit = VERBATIM_CALL_CAP_S + VERBATIM_CALL_CAP_PER_K_S * len(text or "") / 1000.0
+    try:
+        out, provider = call_with_deadline(work, limit, name=name)
+    except Exception:
+        llm.trace_note("none")
+        raise
+    if provider != "skipped":
+        llm.trace_note(provider)
+    return out
 
 
 # The worker waits at most this long for a take's audio to reach the disk
@@ -788,7 +818,8 @@ class Daemon:
         if local.model_tasks == ["paragraphs"]:
             return self._paragraphs_verbatim(src)
         try:
-            out = self.ai.format_only(src, local.model_tasks)
+            out = _capped_call(lambda: self.ai.format_only(src, local.model_tasks),
+                               src, "verbatim-format")
         except Exception as e:
             log_exception("daemon.pipeline", "formatting call failed — pasting unformatted", e)
             return src
@@ -812,8 +843,11 @@ class Daemon:
                 and not formatting.has_stumble(text)):
             return text
         try:
-            out = self.ai.cleanup(text, mode="verbatim_grammar",
-                                  context_app=self._context_app(target), language=language)
+            out = _capped_call(
+                lambda: self.ai.cleanup(text, mode="verbatim_grammar",
+                                        context_app=self._context_app(target),
+                                        language=language),
+                text, "verbatim-grammar")
         except Exception as e:
             log_exception("daemon.pipeline", "grammar pass failed — pasting the transcript", e)
             return text
@@ -835,7 +869,8 @@ class Daemon:
         if count < 2:
             return src
         try:
-            reply = self.ai.paragraph_starts(numbered)
+            reply = _capped_call(lambda: self.ai.paragraph_starts(numbered),
+                                 numbered, "verbatim-paragraphs")
         except Exception as e:
             log_exception("daemon.pipeline", "formatting call failed — pasting unformatted", e)
             return src
@@ -846,11 +881,15 @@ class Daemon:
     def _post_process(self, raw: str, tone: ToneMode | None = None,
                       language: LanguageMode | None = None, target=None,
                       *, skip_trivial: bool = True,
-                      screen_terms: tuple[str, ...] = (), prefetch=None) -> str:
+                      screen_terms: tuple[str, ...] = (), prefetch=None,
+                      clean_stt: bool = False) -> str:
         """Dictionary + cleanup for the current modes, or the given ones
         (control `rerun`, which always cleans up: the user asked for it).
         target: the paste target, for the app context. prefetch: the take's
-        GrammarPrefetch, whose pieces stand in for Verbatim's grammar pass."""
+        GrammarPrefetch, whose pieces stand in for Verbatim's grammar pass.
+        clean_stt: the transcript is ElevenLabs' clean mode, already
+        punctuated, so Verbatim skips its grammar pass
+        ([formatting] grammar_on_clean_stt)."""
         if not raw:
             return ""
         threshold = int(self.cfg["dictionary"].get("fuzzy_threshold", 85))
@@ -915,6 +954,14 @@ class Daemon:
             structure = formatting.detect(corrected, email=email)
         if m_tone == "verbatim":
             joined = None
+            fmt = {**cfg_mod.DEFAULTS["formatting"], **(self.cfg.get("formatting") or {})}
+            if clean_stt and not fmt.get("grammar_on_clean_stt", False):
+                if prefetch is not None:
+                    prefetch.cancel()
+                print("[daemon] clean ElevenLabs transcript — no grammar pass", flush=True)
+                if structure:
+                    return done(self._format_verbatim(corrected, email=email))
+                return done(corrected)
             if prefetch is not None and not slots:
                 joined = prefetch.result(
                     raw, tone=m_tone, language=m_lang,
@@ -1195,6 +1242,12 @@ class Daemon:
             print(f"[daemon] streaming skipped: {e}", flush=True)
             return
         if stream is not None:
+            fmt = {**cfg_mod.DEFAULTS["formatting"], **(self.cfg.get("formatting") or {})}
+            if (prefetch is not None and getattr(stream, "provider", None) == "elevenlabs"
+                    and getattr(stream, "no_verbatim", False)
+                    and not fmt.get("grammar_on_clean_stt", False)):
+                prefetch.cancel()   # no grammar pass for its takes: no pieces
+                prefetch = None
             self._stream = stream
             self._prefetch = prefetch
             self.recorder.attach(stream.feed)   # with the blocks it missed
@@ -2513,9 +2566,12 @@ class Daemon:
                     self._flow.failed(audio, ctx, run=run, reason=WRITE_FAILED) or self._stale(run)
                     return
             else:
+                clean_stt = (stt_path == "stream"
+                             and getattr(ctx.stream, "provider", None) == "elevenlabs"
+                             and bool(getattr(ctx.stream, "no_verbatim", False)))
                 final = self._post_process(raw, tone=tone, target=target,
                                            screen_terms=ctx.screen_terms,
-                                           prefetch=ctx.prefetch)
+                                           prefetch=ctx.prefetch, clean_stt=clean_stt)
 
             t2 = time.monotonic()
             timings["cleanup"] = t2 - t1

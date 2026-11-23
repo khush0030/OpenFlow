@@ -254,7 +254,8 @@ def test_cleanup_appends_format_notes(monkeypatch):
 
 def test_default_is_on():
     assert cfg_mod.DEFAULTS["formatting"] == {"auto": True, "verbatim_grammar": True,
-                                            "grammar_skip_words": 9}
+                                            "grammar_skip_words": 9,
+                                            "grammar_on_clean_stt": False}
 
 
 def test_toggle_applies_live(daemon):
@@ -263,7 +264,8 @@ def test_toggle_applies_live(daemon):
     new["formatting"]["auto"] = False
     ch = plan_changes(old, new)
     assert ch.formatting == {"auto": False, "verbatim_grammar": True,
-                             "grammar_skip_words": 9} and ch
+                             "grammar_skip_words": 9,
+                             "grammar_on_clean_stt": False} and ch
     assert plan_changes(old, copy.deepcopy(old)).formatting is None
     daemon.cfg = copy.deepcopy(old)
     daemon._apply_config(new)

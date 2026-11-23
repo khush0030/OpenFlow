@@ -187,3 +187,23 @@ def test_takes_that_wont_be_transcribed_are_aborted_not_ended(d, why):
     else:
         d.on_record_stop()
     assert s.aborted and "end" not in s.log
+
+
+@pytest.mark.parametrize("provider,no_verbatim,path,clean", [
+    ("elevenlabs", True, "stream", True),     # clean ElevenLabs text: no grammar pass
+    ("elevenlabs", False, "stream", False),   # its raw mode keeps the pass
+    ("sarvam", False, "stream", False),
+    ("elevenlabs", True, "upload", False),    # the stream lost: Sarvam's text
+])
+def test_only_a_clean_elevenlabs_stream_take_skips_the_grammar_pass(
+        d, monkeypatch, provider, no_verbatim, path, clean):
+    seen = []
+    real = d._post_process
+    monkeypatch.setattr(d, "_post_process",
+                        lambda raw, **kw: seen.append(kw.get("clean_stt")) or real(raw, **kw))
+    d.transcriber.last_path = path
+    d.on_record_start()
+    (s,) = d.transcriber.opened
+    s.provider, s.no_verbatim = provider, no_verbatim
+    d.on_record_stop()
+    assert seen == [clean]
