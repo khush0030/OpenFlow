@@ -39,6 +39,10 @@ if [[ "${1:-}" == "--deploy" ]]; then
   # relaunch below clears it: the daemon removes the marker when it starts.
   mkdir -p "$HOME/.openflow"
   date +%s > "$HOME/.openflow/user-quit"
+  # Say why the daemon is about to die, so the next start (events.py,
+  # the hub's Health page) reports a deploy, not a crash.
+  printf '{"ts": %s, "who": "deploy", "why": "new build installed", "pid": null, "action": "killed"}' \
+    "$(date +%s)" > "$HOME/.openflow/last-restart.json"
   pkill -f "OpenFlow.app/Contents/MacOS/openflow" 2>/dev/null || true
   sleep 1
   rm -rf "$APP_DEST"

@@ -15,6 +15,7 @@ PAGES = (
 )
 FOOTER_PAGES = (
     ("settings", "Settings", "ui.hub.pages.settings", "SettingsPage"),
+    ("health", "Health", "ui.hub.pages.health", "HealthPage"),
     ("help", "Help & shortcuts", "ui.hub.pages.help", "HelpPage"),
 )
 

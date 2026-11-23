@@ -28,13 +28,14 @@ hidden += collect_submodules("PIL")
 hidden += collect_submodules("rapidfuzz")
 hidden += collect_submodules("AppKit")
 hidden += collect_submodules("ui")
-hidden += ["sarvam", "transcribe", "stream_stt", "ai", "llm", "permissions", "httpcore", "h11", "anyio", "certifi"]
+hidden += ["sarvam", "transcribe", "stream_stt", "ai", "llm", "permissions",
+           "events", "health_report", "app_context", "elevenlabs_stt", "prefetch", "httpcore", "h11", "anyio", "certifi"]
 # The hub imports its pages lazily (importlib), which PyInstaller's import
 # scan can't follow, so list them (and the Qt modules it needs) explicitly.
 hidden += ["ui.hub", "ui.hub.app", "ui.hub.page", "ui.hub.style", "ui.hub.context",
            "ui.hub.pages",
            *(f"ui.hub.pages.{p}" for p in
-             ("home", "insights", "history", "dictionary", "tones", "settings", "help")),
+             ("home", "insights", "history", "dictionary", "tones", "settings", "health", "help")),
            "ui.first_run", "PyQt6.QtSvg", "PyQt6.QtNetwork"]
 
 datas = []

@@ -43,10 +43,23 @@ from widget_channel import SOCKET_PATH, WidgetClient
 M = 16  # transparent margin around every shape: room for the drop shadow
 DOT_SHAPE = (0.45, 0.7, 0.9, 1.0, 0.85, 0.65, 0.4)
 # Mic loudness window for the waveform, in dBFS: below FLOOR the dots stay
-# flat, at CEIL they're full height. Speech into a laptop mic sits around
-# 0.005–0.05 RMS (-46…-26 dB), so a linear scale barely moved for soft voices.
-LEVEL_FLOOR_DB = -55.0
-LEVEL_CEIL_DB = -18.0
+# flat, at CEIL they're full height. Fitted to the user's own takes
+# (40 kept takes, 2026-11-17): room noise -55…-45 dB, speech -38…-30 dB
+# (median -35), peaks -25. The old -55 floor let room noise twitch the dots;
+# now noise stays flat, normal speech fills ~60%, a raised voice tops out.
+LEVEL_FLOOR_DB = -50.0
+LEVEL_CEIL_DB = -24.0
+# The voice is clearly heard from here (the quiet end of speech): at and
+# above it the dots are solid, below it they fade — "talk until the dots
+# are solid" is the whole volume guide.
+LEVEL_HEARD_DB = -42.0
+LEVEL_DIM_ALPHA = 105
+# Smoothing per frame (time constants, s): rise fast so a syllable shows at
+# once, fall slower so the motion reads instead of flickering. The mic level
+# arrives ~20x a second as single-block RMS; easing it every 16 ms frame is
+# what keeps the dots from stepping.
+LEVEL_ATTACK_S = 0.05
+LEVEL_RELEASE_S = 0.22
 
 
 def level_from_rms(rms: float) -> float:
@@ -55,6 +68,25 @@ def level_from_rms(rms: float) -> float:
         return 0.0
     db = 20 * math.log10(rms)
     return max(0.0, min(1.0, (db - LEVEL_FLOOR_DB) / (LEVEL_CEIL_DB - LEVEL_FLOOR_DB)))
+
+
+LEVEL_HEARD = level_from_rms(10 ** (LEVEL_HEARD_DB / 20))
+
+
+def ease_level(current: float, target: float, dt: float) -> float:
+    """One frame of the level's easing toward `target` over `dt` seconds."""
+    if dt <= 0:
+        return current
+    tau = LEVEL_ATTACK_S if target > current else LEVEL_RELEASE_S
+    return current + (target - current) * (1.0 - math.exp(-dt / tau))
+
+
+def level_alpha(level: float) -> int:
+    """Dot opacity for a level: faded while the voice is too quiet to be
+    heard clearly, solid once it is."""
+    lo = LEVEL_HEARD * 0.3
+    f = max(0.0, min(1.0, (level - lo) / (LEVEL_HEARD - lo)))
+    return int(LEVEL_DIM_ALPHA + (255 - LEVEL_DIM_ALPHA) * f)
 def hands_free_breath(t: float) -> float:
     """Hands-free ring opacity at t seconds: 0.45 → 1 → 0.45 every BREATH_S."""
     return 0.45 + 0.55 * (0.5 - 0.5 * math.cos(2 * math.pi * t / BREATH_S))
@@ -739,7 +771,9 @@ class FlowWidget(QWidget):
         self.target_rect: Rect | None = None
         self.dragging = False
         self._hot: str | None = None
-        self._level = 0.0
+        self._level = 0.0           # eased, drawn
+        self._level_target = 0.0    # latest from the mic
+        self._level_at = time.monotonic()
         self._t0 = time.monotonic()
         self._press: QPointF | None = None
         self._press_origin = QPoint()
@@ -848,10 +882,15 @@ class FlowWidget(QWidget):
         self.app.cancel_drag()  # a hidden widget never gets its mouse release
 
     def set_level(self, rms: float) -> None:
-        # Rise fast so a syllable shows at once; fall slowly so it reads.
-        target = level_from_rms(rms)
-        k = 0.7 if target > self._level else 0.25
-        self._level += k * (target - self._level)
+        # Only the target: the drawn level eases toward it every frame.
+        self._advance_level()
+        self._level_target = level_from_rms(rms)
+
+    def _advance_level(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        dt = min(0.1, now - self._level_at)    # a stalled frame doesn't jump
+        self._level_at = now
+        self._level = ease_level(self._level, self._level_target, dt)
 
     def move_to(self, rect: Rect, animate: bool) -> None:
         self.target_rect = rect
@@ -990,6 +1029,7 @@ class FlowWidget(QWidget):
 
     def _on_frame(self) -> None:
         if self.view in RECORDING_VIEWS:
+            self._advance_level()
             self.update()
 
     # hit testing (window coordinates)
@@ -1116,8 +1156,10 @@ class FlowWidget(QWidget):
         style = self._controls_view
         for i, shape in enumerate(DOT_SHAPE):
             if style == "recording":
-                length = S * (3 + self._level * 13 * shape * (0.8 + 0.2 * math.sin(t * 16 + i)))
-                a = 255
+                # A slow, small sway so it reads as alive; the height is the voice.
+                sway = 0.94 + 0.06 * math.sin(t * 5 + i * 0.9)
+                length = S * (3 + self._level * 13 * shape * sway)
+                a = level_alpha(self._level)
             elif style == "silent":
                 length, a = 3 * S, 77
             else:  # processing: travelling opacity wave
@@ -1488,6 +1530,9 @@ class FlowApp(QObject):
         if v == "error" and self.reason == "no_audio":
             # The take was silent end to end: nothing to retry; check the mic.
             return Toast(th, copy.CANT_HEAR, copy.MIC_SETTINGS, open_mic_settings)
+        if v == "error" and self.reason == "mic_busy":
+            # The mic never opened (CoreAudio stalled): nothing was recorded.
+            return Toast(th, copy.MIC_BUSY, None)
         if v == "error" and self.reason == "write_failed":
             # Edit / command: heard you, the model call failed; text untouched.
             return Toast(th, copy.WRITE_ERROR, copy.RETRY, lambda: self.send("retry"))

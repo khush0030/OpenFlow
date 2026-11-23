@@ -34,6 +34,8 @@ def test_lookup_api_key_reports_source_and_the_keychain_error(monkeypatch, tmp_p
     monkeypatch.setattr(sarvam, "load_env", lambda: None)
     monkeypatch.setenv("OPENFLOW_GROQ_API_KEY", "")   # restored (unset) afterwards: lookups cache keys in os.environ
     monkeypatch.setattr(os.path, "expanduser", lambda p: str(tmp_path / "nothing"))
+    monkeypatch.setattr(sarvam, "_from_env_files", lambda env: None)
+    monkeypatch.setenv("OPENFLOW_KEYCHAIN", "1")
 
     def denied(svc, user):
         raise RuntimeError(DENIED)

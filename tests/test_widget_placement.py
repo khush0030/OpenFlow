@@ -221,16 +221,21 @@ def test_window_belongs_to_display_with_most_of_it():
     assert display_for_window(ALL, Rect(5000, 5000, 10, 10)) is None
 
 
-def test_focused_window_wins_over_the_mouse():
-    assert pick_display(ALL, window=Rect(1700, 100, 800, 600), cursor=(10, 10)) is RIGHT
+def test_the_mouse_wins_over_the_focused_window():
+    # 2026-11-16: the widget goes where you're looking, not where focus is.
+    assert pick_display(ALL, window=Rect(1700, 100, 800, 600), cursor=(10, 10)) is LAPTOP
+
+
+def test_focused_window_when_the_mouse_is_unknown():
+    assert pick_display(ALL, window=Rect(1700, 100, 800, 600), cursor=None) is RIGHT
 
 
 def test_mouse_when_no_focused_window():
     assert pick_display(ALL, window=None, cursor=(-50, 50)) is LEFT
 
 
-def test_offscreen_window_falls_back_to_mouse():
-    assert pick_display(ALL, window=Rect(9000, 9000, 50, 50), cursor=(0, -5)) is ABOVE
+def test_mouse_in_a_gap_falls_back_to_the_focused_window():
+    assert pick_display(ALL, window=Rect(1700, 100, 800, 600), cursor=(1000, 1500)) is RIGHT
 
 
 def test_mouse_in_a_gap_keeps_the_current_display():

@@ -94,6 +94,9 @@ class PasteTarget:
     name: str
     bundle_id: str = ""
     ax_element: Any = None
+    # In a browser, the known site its front window shows ("Gmail",
+    # "ChatGPT"; app_context.py), read from the window title at key-down.
+    site: str = ""
 
 
 # Back-compat alias used by older call sites / tests.
@@ -168,6 +171,12 @@ def capture_paste_target() -> PasteTarget | None:
         target = PasteTarget(pid=pid, name=name, bundle_id=bid, ax_element=ax)
     else:
         target.ax_element = ax
+    try:
+        import app_context
+        if app_context.is_browser(target.name, target.bundle_id):
+            target.site = app_context.site_for(app_context.window_title(target.pid))
+    except Exception:
+        pass
     return target
 
 

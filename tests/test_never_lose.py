@@ -156,7 +156,7 @@ def test_empty_transcript_still_drops_the_audio_after_the_write(nd, tmp_path):
 
 
 def test_card_take_drops_audio_once_shown(nd, env, monkeypatch):
-    monkeypatch.setattr(dm, "focused_editable", lambda target=None: False)
+    monkeypatch.setattr(dm, "paste", lambda text, target=None, **kw: "clipboard")
     keyup(nd)
     assert nd._flow.state == CARD
     assert saved_files(nd) == []

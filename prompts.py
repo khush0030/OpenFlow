@@ -139,6 +139,14 @@ APP_KINDS = {
     "android studio": "code", "nova": "code",
     "terminal": "code", "iterm2": "code", "iterm": "code", "warp": "code",
     "ghostty": "code", "alacritty": "code", "kitty": "code", "wezterm": "code",
+    # Sites in a browser (app_context.SITES) go by the site's name.
+    "gmail": "email", "messenger": "chat", "linkedin": "chat",
+    # AI assistants: the text is a prompt (2026-11: ChatGPT is the second
+    # most dictated-into app after VS Code).
+    "chatgpt": "ai", "claude": "ai", "gemini": "ai", "perplexity": "ai",
+    "copilot": "ai", "codex": "ai",
+    "notion": "doc", "google docs": "doc", "pages": "doc", "microsoft word": "doc",
+    "notes": "doc", "obsidian": "doc", "bear": "doc", "craft": "doc",
 }
 
 # Tones that leave the register open; only these take a chat / email style
@@ -160,6 +168,11 @@ Keep code tokens exactly as spoken: identifiers, file names, paths, commands,
 flags, version numbers and symbols (snake_case, camelCase, --flags, ./paths).
 Do not translate, re-case or reword them, and do not wrap the result in
 quotes or code fences."""),
+    "ai": ("preserve", """The text is a prompt for an AI assistant ({app}). Keep
+every detail, instruction, constraint, name and number the speaker gave: do
+not summarize, shorten or answer it, and do not add a greeting or sign-off."""),
+    "doc": ("style", """The text goes into a document ({app}). Write complete,
+well-formed sentences, with paragraphs where the topic changes."""),
 }
 
 
@@ -240,11 +253,16 @@ natural register; greeting and sign-off lines only if the box doesn't
 already have them and the instruction is a reply or a new email.""",
     "code": """It goes into a code editor or terminal ({app}): return exactly the
 code, command or comment asked for, with no code fences or commentary.""",
+    "ai": """It goes into an AI assistant's prompt box ({app}): write the prompt
+the user asked for, clear and complete, in their voice. No greeting, no
+sign-off.""",
+    "doc": """It goes into a document ({app}): complete, well-formed sentences.""",
 }
 
 
 def app_kind(app: str | None) -> str | None:
-    """'chat' / 'email' / 'code' for a known app name, else None."""
+    """'chat' / 'email' / 'code' / 'ai' / 'doc' for a known app or site
+name, else None."""
     if not app:
         return None
     name = app.strip().lower()

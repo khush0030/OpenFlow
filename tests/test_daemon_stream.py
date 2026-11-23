@@ -41,7 +41,7 @@ class StreamingTranscriber(FakeTranscriber):
         self.calls: list = []          # stream passed to each transcribe
         self.policy = []
 
-    def begin_stream(self, opts, on_partial=None):
+    def begin_stream(self, opts, on_partial=None, on_final=None):
         if not self.stream_on:
             return None
         s = FakeStream(opts)

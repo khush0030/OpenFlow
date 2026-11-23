@@ -610,28 +610,55 @@ def test_idle_handle_is_flat_no_shadow_or_rim(fa):
     assert fa.widget.graphicsEffect() is not None and fa.widget.graphicsEffect().isEnabled()
 
 
-def test_voice_level_uses_a_loudness_scale_so_soft_speech_shows():
+def db(x: float) -> float:
+    return 10 ** (x / 20)
+
+
+def test_voice_level_fits_the_users_voice():
+    # Fitted to kept takes (2026-11-17): room -55…-45 dB, speech median -35.
     lv = fw.level_from_rms
-    assert lv(0.0) == 0.0 and lv(0.001) == 0.0          # silence stays flat
-    assert 0.2 < lv(0.005) < 0.35                       # soft speech is visible
-    assert 0.35 < lv(0.01) < 0.5
-    assert 0.7 < lv(0.05) < 0.85                        # normal speech
-    assert lv(0.2) == 1.0                               # loud speech tops out
-    xs = [0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128]
+    assert lv(0.0) == 0.0 and lv(db(-55)) == 0.0        # room noise stays flat
+    assert lv(db(-46)) < 0.2                            # near-silence barely moves
+    assert 0.5 < lv(db(-35)) < 0.65                     # normal speech: ~60%
+    assert lv(db(-24)) == 1.0                           # a raised voice tops out
+    xs = [db(x) for x in range(-60, -20, 4)]
     assert [lv(a) for a in xs] == sorted(lv(a) for a in xs)
 
 
-def test_level_rises_fast_and_falls_slowly(fa):
+def test_dots_are_solid_once_the_voice_is_heard():
+    lv = fw.level_from_rms
+    assert fw.level_alpha(lv(db(-55))) == fw.LEVEL_DIM_ALPHA   # too quiet: faded
+    assert fw.level_alpha(lv(db(-42))) == 255                  # heard: solid
+    assert fw.level_alpha(lv(db(-35))) == 255
+    mid = fw.level_alpha(lv(db(-46)))
+    assert fw.LEVEL_DIM_ALPHA < mid < 255                      # fades in between
+
+
+def test_level_eases_per_frame_rising_fast_and_falling_slower():
+    up = fw.ease_level(0.0, 1.0, 0.016)
+    down = 1.0 - fw.ease_level(1.0, 0.0, 0.016)
+    assert up > 2.5 * down > 0                 # rises faster than it falls
+    x = 0.0
+    for _ in range(6):                         # ~100 ms of speech
+        x = fw.ease_level(x, 1.0, 0.016)
+    assert x > 0.8
+    for _ in range(6):                         # ~100 ms of silence after
+        x = fw.ease_level(x, 0.0, 0.016)
+    assert 0.3 < x < 0.7                       # still reads, not a flicker
+    assert fw.ease_level(0.4, 1.0, 0.0) == 0.4
+
+
+def test_widget_eases_toward_the_mic_level(fa):
     w = fa.widget
-    w._level = 0.0
-    w.set_level(0.05)
-    up = w._level
-    assert up > 0.4                      # one frame of speech already shows
-    for _ in range(3):
-        w.set_level(0.05)
-    peak = w._level
-    w.set_level(0.0)
-    assert peak * 0.6 < w._level < peak  # decays, but not instantly
+    w._level, w._level_target = 0.0, 0.0
+    w.set_level(db(-30))
+    w._level_at = 100.0
+    w._advance_level(100.016)
+    one = w._level
+    assert 0 < one < fw.level_from_rms(db(-30))     # eases, doesn't jump
+    for k in range(2, 20):                         # ~300 ms of frames
+        w._advance_level(100.0 + 0.016 * k)
+    assert w._level == pytest.approx(fw.level_from_rms(db(-30)), abs=0.02)
 
 
 class FakeProbe:
@@ -657,8 +684,13 @@ def _probe(fa, monkeypatch, window, cursor=None) -> FakeProbe:
     return fa._screens.probe
 
 
-def test_screen_is_the_one_with_the_focused_window(fa, monkeypatch):
-    _probe(fa, monkeypatch, fw.Rect(2000, 100, 800, 600), cursor=(10, 100))
+def test_screen_is_the_one_with_the_mouse(fa, monkeypatch):
+    _probe(fa, monkeypatch, fw.Rect(100, 100, 800, 600), cursor=(2000, 100))
+    assert _real_screen_rect(fa) == EXTERNAL
+
+
+def test_no_mouse_uses_the_focused_window(fa, monkeypatch):
+    _probe(fa, monkeypatch, fw.Rect(2000, 100, 800, 600), cursor=None)
     assert _real_screen_rect(fa) == EXTERNAL
 
 

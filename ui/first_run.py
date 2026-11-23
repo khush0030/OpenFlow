@@ -4,7 +4,7 @@ OnboardingWizard.
 620 × 640, four steps under a progress bar: Welcome ("Talk. It types."),
 Permissions (Microphone, Accessibility, Input Monitoring, re-checked every
 second off the UI thread), Sarvam key (tested against Sarvam before it is
-saved to the Keychain) and Try it (a box to dictate into).
+saved to ~/.openflow/.env) and Try it (a box to dictate into).
 
 Trigger (unchanged): the daemon runs this before it starts when
 ~/.openflow/onboarded.flag and config.toml are both missing. The flag is
@@ -292,7 +292,7 @@ class KeyStep(Step):
         self.col.addWidget(_title("Your Sarvam key"))
         self.col.addSpacing(18)
         self.col.addWidget(_body("OpenFlow sends what you say to Sarvam to turn it into "
-                                 "text. Paste your API key; it stays in this Mac's Keychain."))
+                                 "text. Paste your API key; it stays on this Mac, readable only by you."))
         self.col.addSpacing(22)
         self.field = QLineEdit()
         self.field.setEchoMode(QLineEdit.EchoMode.Password)
@@ -348,7 +348,7 @@ class KeyStep(Step):
                 keychain_save(key)
             except Exception as e:
                 log_exception("first_run", "keychain write failed", e)
-                self._say(f"The key works, but it couldn't be saved to the Keychain: {e}",
+                self._say(f"The key works, but it couldn't be saved: {e}",
                           S.DANGER)
                 return
             env_name = str((self.cfg.get("sarvam") or {}).get("api_key_env") or "SARVAM_API_KEY")

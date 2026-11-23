@@ -25,6 +25,9 @@ class AIProcessor:
         self.cfg = cfg or AIConfig()
         self.sarvam = SarvamChat(model=self.cfg.model, api_key_env=self.cfg.api_key_env)
         self.provider: ChatProvider = provider or self.sarvam
+        # Verbatim's calls (grammar pass, layout), when they have their own
+        # model (llm.make_verbatim_provider); else `provider`.
+        self.verbatim_provider: ChatProvider | None = None
 
     def _call(self, system: str, user: str, provider: ChatProvider | None = None) -> str:
         p = provider or self.sarvam
@@ -83,7 +86,12 @@ class AIProcessor:
             )
         if extras:
             system = system.rstrip() + "\n\n" + "\n\n".join(extras)
+        if mode == "verbatim_grammar":
+            return self._call(system, text, self._verbatim())
         return self._call(system, text, self.provider)
+
+    def _verbatim(self) -> ChatProvider:
+        return getattr(self, "verbatim_provider", None) or self.provider
 
     def format_only(self, text: str, tasks: list[str]) -> str:
         """Layout only (Verbatim auto-formatting): numbering, paragraphs,
@@ -95,7 +103,7 @@ class AIProcessor:
         if SNIPPET_MARK in text:
             extras.append(SNIPPET_NOTE)
         system = FORMAT_ONLY.rstrip() + "".join("\n\n" + e for e in extras)
-        return self._call(system, text, self.provider)
+        return self._call(system, text, self._verbatim())
 
     def paragraph_starts(self, numbered: str) -> str:
         """Verbatim paragraphs: `numbered` is formatting.numbered_sentences()
@@ -103,7 +111,7 @@ class AIProcessor:
         (formatting.parse_paragraph_starts reads it)."""
         if not numbered.strip():
             return ""
-        return self._call(PARAGRAPH_STARTS, numbered, self.provider)
+        return self._call(PARAGRAPH_STARTS, numbered, self._verbatim())
 
     def transliterate_to_roman(self, hindi_text: str) -> str:
         if not hindi_text.strip():

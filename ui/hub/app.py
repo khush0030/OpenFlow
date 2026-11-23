@@ -51,6 +51,7 @@ _ICON_PATHS = {
     "tones": '<path d="M5 7h14"/><path d="M5 12h10"/><path d="M5 17h6"/>',
     "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1'
                 'M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>',
+    "health": '<path d="M3 12h4l2-5 4 10 2-5h6"/>',
     "help": '<circle cx="12" cy="12" r="8"/><path d="M9.8 9.5a2.3 2.3 0 1 1 3.2 2.1c-.6.3-1 .8-1 1.4v.5"/>'
             '<path d="M12 16.5v.01"/>',
 }

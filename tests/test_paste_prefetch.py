@@ -93,12 +93,13 @@ def test_done_cue_and_idle_right_after_cmd_v(pd):
     assert d._flow.state == IDLE
 
 
-def test_not_a_text_box_from_the_prefetch_shows_the_card(pd, monkeypatch):
+def test_not_a_text_box_from_the_prefetch_still_pastes(pd, monkeypatch):
+    # AX misreads native text boxes (ChatGPT desktop, 2026-11): Cmd+V anyway.
     d, events = pd
     monkeypatch.setattr(dm, "focused_editable", lambda target=None: False)
     run_take(d)
-    assert d._flow.state == CARD
-    assert not any(isinstance(e, tuple) for e in events)        # no paste
+    assert d._flow.state != CARD
+    assert any(isinstance(e, tuple) for e in events)            # pasted
 
 
 def test_without_a_key_down_element_editable_is_read_at_paste_time(pd):

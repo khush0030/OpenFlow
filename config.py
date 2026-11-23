@@ -75,12 +75,32 @@ DEFAULTS: dict[str, Any] = {
         # stream problem falls back to the upload for that take.
         "streaming": "auto",
     },
+    "stt": {
+        # Who gets the take's realtime stream (opened at key-down):
+        # "sarvam" (default) or "elevenlabs" (Scribe v2 Realtime,
+        # elevenlabs_stt.py; key OPENFLOW_ELEVENLABS_API_KEY in
+        # ~/.openflow/.env). Either way the Sarvam upload and Groq Whisper
+        # still back the stream up. ElevenLabs doesn't translate: Hindi-only
+        # modes stay on Sarvam, translate takes stream as English.
+        "stream_provider": "sarvam",
+        "elevenlabs_model": "scribe_v2_realtime",
+        # ElevenLabs drops "uh"/"um" and false starts itself (no_verbatim).
+        # Its raw stream kept 67 fillers in 50 takes vs Sarvam's 7, with the
+        # same latency either way (eval 2026-11-16).
+        "elevenlabs_clean": True,
+        "elevenlabs_api_key_env": "OPENFLOW_ELEVENLABS_API_KEY",
+    },
     "cleanup": {
         # LLM that rewrites dictation in the cleanup tones (llm.py).
         # "auto": the first fast provider with a key (groq, then anthropic),
         # else Sarvam ([sarvam] chat_model). Or name one: sarvam/groq/anthropic.
         "provider": "auto",
         "groq_model": "openai/gpt-oss-120b",
+        # Verbatim's calls (grammar pass, layout) on Groq: a model that
+        # doesn't reason. 30 takes, 2026-10-28: qwen3.8-27b 0.29 s median /
+        # 0.5 s max vs gpt-oss-120b 0.76 s / 2.45 s; punctuation alike, fewer
+        # added words. Falls back to groq_model. Empty: groq_model.
+        "groq_verbatim_model": "qwen/qwen3.8-27b",
         "groq_api_key_env": "OPENFLOW_GROQ_API_KEY",
         "anthropic_model": "claude-haiku-4-5-20251001",
         "anthropic_api_key_env": "OPENFLOW_ANTHROPIC_API_KEY",
@@ -156,6 +176,10 @@ DEFAULTS: dict[str, Any] = {
         # with one model call (prompts "verbatim_grammar"), guarded so no
         # unspoken word is pasted. Off: Saaras's punctuation as it came.
         "verbatim_grammar": True,
+        # ...except for a take this short with no stumble in it: Saaras's
+        # punctuation already holds there (history 2026-10: 93% of grammar
+        # passes on <= 9 words kept every word), and the call costs ~0.65 s.
+        "grammar_skip_words": 9,
     },
     "context": {
         # Names on screen (screen_context.py): at key-down, read the front

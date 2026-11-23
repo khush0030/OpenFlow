@@ -22,6 +22,8 @@ CARD = "card"
 CANCELLED = "cancelled"
 ERROR = "error"
 NO_AUDIO = "no_audio"   # ERROR reason: the mic gave nothing at all
+# ERROR reason: macOS audio stalled and the mic never opened (audio.MicBusy).
+MIC_BUSY = "mic_busy"
 # CARD reason: the paste could not have landed (no Accessibility, the app
 # wasn't in front, Cmd+V couldn't be sent). The card offers Copy and never
 # pastes itself into a focused text box. "" = no text box focused.
@@ -42,6 +44,8 @@ RECOVERED = "recovered"
 SILENCE_AFTER_S = 2.0
 UNDO_WINDOW_S = 5.0
 RETRY_WINDOW_S = 15.0
+# How long "Mic is busy" shows: nothing to retry, so just long enough to read.
+MIC_BUSY_S = 4.0
 # Backstop for an unattended card: the widget's own 15 s countdown (paused
 # on hover) normally dismisses it first. Without this, a stale transcript
 # could be click-pasted into some other field minutes later.
@@ -316,6 +320,13 @@ class FlowController:
         with self._lock:
             self._retained = _Retained(audio, target, self._clock() + RETRY_WINDOW_S)
             self._set(ERROR, reason=NO_AUDIO)
+
+    def mic_busy(self) -> None:
+        """The mic didn't open in time (CoreAudio stalled): say so briefly
+        instead of sitting on "recording" with nothing coming in."""
+        with self._lock:
+            self._retained = _Retained(None, None, self._clock() + MIC_BUSY_S)
+            self._set(ERROR, reason=MIC_BUSY)
 
     def dismiss(self) -> None:
         with self._lock:

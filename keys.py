@@ -8,6 +8,11 @@ signature not on the item's access list) was reported as "no Groq key". Now
 the daemon reads them on a background thread at launch, so any Keychain
 prompt shows then, keeps the result for the whole run, and says what
 actually went wrong.
+
+Since 2026-10-21 keys live in ~/.openflow/.env (owner-only) and the
+Keychain is not touched unless OPENFLOW_KEYCHAIN=1: every rebuilt bundle has
+a new signature, so macOS asked for the login password once per key on each
+launch, and the user can't give it.
 """
 from __future__ import annotations
 
@@ -21,7 +26,48 @@ from typing import Callable
 
 from login_item import INSTALLED_APP
 
-LABELS = {"groq": "Groq", "anthropic": "Anthropic", "sarvam": "Sarvam"}
+def keychain_enabled() -> bool:
+    """The Keychain is opt-in (OPENFLOW_KEYCHAIN=1); keys live in .env."""
+    return os.environ.get("OPENFLOW_KEYCHAIN", "").strip().lower() in ("1", "true", "yes")
+
+
+def env_file() -> Path:
+    import config
+    return Path(config.CONFIG_DIR) / ".env"
+
+
+def save_env(env: str, key: str, *, path: Path | None = None) -> Path:
+    """Write ENV=key into ~/.openflow/.env (replacing any old line), owner-only."""
+    path = path or env_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    lines = [ln for ln in lines if ln.split("=", 1)[0].strip() != env]
+    lines.append(f"{env}={key}")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+    os.environ[env] = key
+    return path
+
+
+def remove_env(env: str, *, path: Path | None = None) -> bool:
+    """Drop ENV from ~/.openflow/.env. False if it wasn't there."""
+    path = path or env_file()
+    if not path.exists():
+        return False
+    lines = path.read_text(encoding="utf-8").splitlines()
+    kept = [ln for ln in lines if ln.split("=", 1)[0].strip() != env]
+    if len(kept) == len(lines):
+        return False
+    path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    os.chmod(path, 0o600)
+    os.environ.pop(env, None)
+    return True
+
+
+LABELS = {"groq": "Groq", "anthropic": "Anthropic", "sarvam": "Sarvam",
+          "elevenlabs": "ElevenLabs"}
 # How long a dictation waits for the start-up read before going without.
 READY_WAIT_S = 3.0
 
@@ -105,12 +151,13 @@ class KeyResult:
         if self.found:
             return ""
         if self.denied:
+            # Only reachable with OPENFLOW_KEYCHAIN=1.
             return (f"{label} key: the Keychain refused to give it to OpenFlow "
                     f"({keychain_reason(self.keychain_error)}). Open Keychain Access, "
                     f"find \"openflow\" › {self.keyring_user} and allow OpenFlow, "
                     f"or save the key again (`openflow key set {self.name}`)")
-        return (f"no {label} key (Keychain account {self.keyring_user}, "
-                f"or {self.env} in ~/.openflow/.env)")
+        return (f"no {label} key ({self.env} in ~/.openflow/.env; "
+                f"`openflow key set {self.name}`)")
 
 
 def keychain_reason(error: str | None) -> str:
@@ -135,6 +182,10 @@ def fallback_refs(cfg: dict | None) -> dict[str, tuple[str, str]]:
     refs = {name: (c.get(f"{name}_api_key_env") or spec["env"], spec["keyring_user"])
             for name, spec in FAST_PROVIDERS.items()}
     refs["sarvam"] = (s["api_key_env"], "sarvam_api_key")
+    # Only when [stt] stream_provider asks for it (read at launch like the rest).
+    t = {**DEFAULTS["stt"], **(cfg.get("stt") or {})}
+    if str(t.get("stream_provider", "")).strip().lower() == "elevenlabs":
+        refs["elevenlabs"] = (t["elevenlabs_api_key_env"], "elevenlabs_api_key")
     return refs
 
 
@@ -244,6 +295,14 @@ def fallback_stt(cfg: dict | None, cache: KeyCache):
     r = cache.result("groq")
     reason = r.problem() if r is not None else "Groq key not read yet"
     raise RuntimeError(f"no fallback STT: {reason}")
+
+
+def elevenlabs_key(cfg: dict | None, cache: KeyCache | None = None) -> str | None:
+    """The ElevenLabs key for [stt] stream_provider = "elevenlabs":
+    OPENFLOW_ELEVENLABS_API_KEY from the environment or ~/.openflow/.env
+    (the Keychain only with OPENFLOW_KEYCHAIN=1). None if it isn't set."""
+    import elevenlabs_stt
+    return elevenlabs_stt.find_key(cfg, find=cache.find if cache is not None else None)
 
 
 # The running daemon's cache, for the doctor checks it serves over the

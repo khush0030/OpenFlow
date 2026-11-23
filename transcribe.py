@@ -10,6 +10,7 @@ import numpy as np
 
 import wavio
 
+import elevenlabs_stt
 import groq_stt
 import stream_stt
 from failover import AllFailed, Step, race
@@ -115,10 +116,15 @@ def audio_to_wav_bytes(audio: np.ndarray, sample_rate: int = 16000) -> bytes:
 #   UPLOAD_HEDGE_S.
 # - the whole chain: STT_DEADLINE_S + STT_DEADLINE_PER_AUDIO_S per second of
 #   audio, then the take fails to "Retry" instead of waiting out retries of
-#   a 25 s HTTP timeout.
+#   a 25 s HTTP timeout. 2026-11-16: the last 500 takes' slowest success was
+#   1.4 s, while every 15 s wait (Nov 5-16) ended in "no answer" from both
+#   Sarvam and Groq -- the network, not a provider. 8 s keeps 5x margin over
+#   a degraded Sarvam (5.3 s) and gets the widget off "processing" sooner;
+#   the take is saved and retried (retry_queue), so failing early loses
+#   nothing.
 STREAM_HEDGE_S = 1.0
 UPLOAD_HEDGE_S = 2.0
-STT_DEADLINE_S = 15.0
+STT_DEADLINE_S = 8.0
 STT_DEADLINE_PER_AUDIO_S = 0.1
 
 
@@ -135,6 +141,11 @@ def streaming_policy(value) -> str:
     return "auto"
 
 
+def stream_provider_name(value) -> str:
+    """[stt] stream_provider: "elevenlabs", else "sarvam"."""
+    return "elevenlabs" if str(value or "").strip().lower() == "elevenlabs" else "sarvam"
+
+
 class Transcriber:
     def __init__(
         self,
@@ -142,8 +153,19 @@ class Transcriber:
         api_key_env: str = "SARVAM_API_KEY",
         streaming="auto",
         fallback=None,
+        stream_provider: str = "sarvam",
+        elevenlabs_key=None,
+        elevenlabs_model: str = "scribe_v2_realtime",
+        elevenlabs_clean: bool = True,
     ) -> None:
         self.model = model
+        self.elevenlabs_clean = bool(elevenlabs_clean)
+        # [stt] stream_provider: "sarvam" or "elevenlabs" (elevenlabs_stt);
+        # elevenlabs_key: () -> key | None, read at key-down.
+        self.stream_provider = stream_provider_name(stream_provider)
+        self.elevenlabs_key = elevenlabs_key
+        self.elevenlabs_model = elevenlabs_model
+        self._elevenlabs_refused = False
         # () -> groq_stt.GroqWhisper | None, called only when the chain
         # reaches it (a Keychain read); None: the chain ends at the upload.
         self.fallback = fallback
@@ -170,21 +192,69 @@ class Transcriber:
             self.streaming = policy
             self._stream_refused = False
 
+    def set_stream_provider(self, value, model: str | None = None,
+                            clean: bool | None = None) -> None:
+        if clean is not None:
+            self.elevenlabs_clean = bool(clean)
+        name = stream_provider_name(value)
+        if name != self.stream_provider:
+            self.stream_provider = name
+            self._elevenlabs_refused = False
+        if model:
+            self.elevenlabs_model = model
+
+    def _begin_elevenlabs(self, opts: TranscribeOptions, on_partial, on_final, connect):
+        """The take's ElevenLabs session, or None (not set, no key, a mode it
+        can't serve, refused earlier): the take then streams to Sarvam."""
+        if (self.stream_provider != "elevenlabs" or self._elevenlabs_refused
+                or not elevenlabs_stt.supports(opts.language_code, opts.mode)):
+            return None
+        try:
+            key = self.elevenlabs_key() if self.elevenlabs_key is not None else None
+        except Exception:
+            key = None
+        if not key:
+            print("[transcribe] no ElevenLabs key (OPENFLOW_ELEVENLABS_API_KEY in "
+                  "~/.openflow/.env) — streaming to Sarvam", flush=True)
+            return None
+        kw = {} if connect is None else {"connect": connect}
+        return elevenlabs_stt.ElevenLabsStreamingSession(
+            api_key=key,
+            model=self.elevenlabs_model,
+            language_code=opts.language_code,
+            mode=opts.mode,
+            sample_rate=opts.sample_rate,
+            silence_threshold=opts.silence_threshold,
+            on_partial=on_partial,
+            on_final=on_final,
+            keyterms=opts.keyterms,
+            no_verbatim=self.elevenlabs_clean,
+            **kw,
+        ).start()
+
     def begin_stream(
         self,
         opts: TranscribeOptions | None = None,
         on_partial=None,
         *,
+        on_final=None,
         connect=None,
     ) -> "stream_stt.StreamingSession | None":
         """Key-down: open a realtime session for this take, or None when
         streaming is off / unavailable (the take then goes to batch).
-        Never raises and never blocks on the network."""
-        if self.streaming == "off" or (self.streaming == "auto" and self._stream_refused):
+        Never raises and never blocks on the network. [sarvam] streaming =
+        off turns streaming off whichever provider; [stt] stream_provider =
+        "elevenlabs" streams there (elevenlabs_stt), else Sarvam."""
+        if self.streaming == "off":
             return None
         if connect is None and not stream_stt.available():
             return None
         opts = opts or TranscribeOptions()
+        el = self._begin_elevenlabs(opts, on_partial, on_final, connect)
+        if el is not None:
+            return el
+        if self.streaming == "auto" and self._stream_refused:
+            return None
         try:
             key = self._ensure_key()
         except Exception:
@@ -198,6 +268,7 @@ class Transcriber:
             sample_rate=opts.sample_rate,
             silence_threshold=opts.silence_threshold,
             on_partial=on_partial,
+            on_final=on_final,
             keyterms=opts.keyterms,
             **kw,
         ).start()
@@ -339,6 +410,12 @@ class Transcriber:
         try:
             result = stream.finish()
         except Exception as e:
+            if getattr(stream, "provider", "sarvam") == "elevenlabs":
+                if getattr(e, "rejected", False):
+                    # Its own refusal: Sarvam streams the rest of the run.
+                    self._elevenlabs_refused = True
+                print(f"[transcribe] ElevenLabs stream failed ({e}) — batch", flush=True)
+                return None
             if getattr(e, "rejected", False) and self.streaming == "auto":
                 self._stream_refused = True
                 print(f"[transcribe] Sarvam refused streaming ({e}) — batch only "

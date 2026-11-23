@@ -13,6 +13,10 @@ doesn't. Three callers share this module:
 
 None of them brings OpenFlow back after the user quit it: Quit writes
 USER_QUIT, and the next deliberate launch clears it.
+
+Each one says why before it kills or relaunches a daemon
+(events.record_restart -> last-restart.json), so the next daemon's
+daemon_start event and its first openflow.log line carry the reason.
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import events
 from config import CONFIG_DIR, CONFIG_PATH
 
 DAEMON_LOCK = CONFIG_DIR / "daemon.lock"
@@ -336,6 +341,33 @@ def _in_thread(fn: Callable[[], object]) -> None:
     threading.Thread(target=fn, name="supervisor-act", daemon=True).start()
 
 
+def note_restart(who: str, why: str, pid: int | None = None,
+                 action: str = events.KILLED) -> bool:
+    """Why the next daemon start happens (events.record_restart). True if
+    the note was written. Never raises."""
+    try:
+        return events.record_restart(who, why, pid=pid, action=action)
+    except Exception:
+        return False
+
+
+def _launch_noted(launch: Callable[..., bool], note: Callable[..., object], who: str) -> bool:
+    """Relaunch a daemon that is gone, saying so first; a launch that didn't
+    happen (quit, another launch under way) takes its own note back."""
+    wrote = note(who, GONE_WHY, action=events.RELAUNCHED)
+    ok = launch()
+    if not ok and wrote is True:
+        events.forget_restart()
+    return ok
+
+
+def _hung_why(hang_s: float) -> str:
+    return f"not answering for {hang_s:.0f}s"
+
+
+GONE_WHY = "daemon was not running"
+
+
 class Restarter:
     """The widget's side: what to do while the daemon is gone or hung.
 
@@ -355,8 +387,11 @@ class Restarter:
                  launch: Callable[..., bool] = launch_daemon,
                  kill: Callable[[int | None], bool] = terminate,
                  killable: Callable[[LockInfo | None], bool] = may_kill,
-                 run_async: Callable[[Callable[[], object]], None] = _in_thread) -> None:
+                 run_async: Callable[[Callable[[], object]], None] = _in_thread,
+                 note: Callable[..., None] = note_restart, who: str = "widget") -> None:
         self.hang = hang
+        self._note = note
+        self._who = who
         self._clock = clock
         self._daemon = daemon
         self._launch = launch
@@ -392,8 +427,12 @@ class Restarter:
             self._next_at = now + self.STOP_AFTER_S
 
     def _kill_and_launch(self, pid: int | None) -> None:
+        self._note(self._who, _hung_why(self.hang.hang_s), pid=pid, action=events.KILLED)
         self._kill(pid)
         self._launch(force=True)
+
+    def _relaunch(self) -> None:
+        _launch_noted(self._launch, self._note, self._who)
 
     def poll(self) -> str | None:
         """Call about once a second while not connected."""
@@ -429,7 +468,7 @@ class Restarter:
             self.status = STOPPED
             return self.status
         self.status = RESTARTING
-        self._run_async(self._launch)
+        self._run_async(self._relaunch)
         self._attempts += 1
         self._schedule(now)
         return self.status
@@ -445,7 +484,11 @@ class Restarter:
         _log(f"daemon (pid {info.pid}) not answering for {self.hang.hang_s:.0f}s — killing it")
         self._killing = True
         self.status = RESTARTING
-        self._run_async(lambda pid=info.pid: self._kill(pid))
+
+        def kill(pid=info.pid) -> None:
+            self._note(self._who, _hung_why(self.hang.hang_s), pid=pid, action=events.KILLED)
+            self._kill(pid)
+        self._run_async(kill)
         return self.status
 
 
@@ -460,7 +503,8 @@ def supervise_once(*, daemon: Callable[[], LockInfo | None] = running_daemon,
                    killable: Callable[[LockInfo | None], bool] = may_kill,
                    quit_marker: Callable[[], bool] = user_quit,
                    clock: Callable[[], float] = time.monotonic,
-                   sleep: Callable[[float], None] = time.sleep) -> str:
+                   sleep: Callable[[float], None] = time.sleep,
+                   note: Callable[..., None] = note_restart) -> str:
     """One check (`openflow supervise`, run by launchd every minute):
     start OpenFlow if it isn't running, replace it if it has stopped
     answering, leave it alone after the user quit it."""
@@ -468,7 +512,7 @@ def supervise_once(*, daemon: Callable[[], LockInfo | None] = running_daemon,
         return "quit"
     info = daemon()
     if info is None:
-        launch()
+        _launch_noted(launch, note, "guard")
         return "launched"
     if not killable(info):
         return "running"
@@ -483,11 +527,12 @@ def supervise_once(*, daemon: Callable[[], LockInfo | None] = running_daemon,
         sleep(GUARD_PING_EVERY_S)
     again = daemon()
     if again is None:
-        launch()
+        _launch_noted(launch, note, "guard")
         return "launched"
     if again.pid != info.pid:
         return "running"   # someone else replaced it meanwhile
     _log(f"daemon (pid {info.pid}) not answering for {HANG_S:.0f}s — restarting it")
+    note("guard", _hung_why(HANG_S), pid=info.pid, action=events.KILLED)
     kill(info.pid)
     launch(force=True)
     return "restarted"

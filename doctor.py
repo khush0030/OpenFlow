@@ -101,11 +101,13 @@ def check_sarvam_key() -> Check:
     config.load_env()
     has_env = bool(os.environ.get("SARVAM_API_KEY"))
     has_keyring = False
-    try:
-        import keyring
-        has_keyring = bool(keyring.get_password("openflow", "sarvam_api_key"))
-    except Exception:
-        pass
+    import keys
+    if keys.keychain_enabled():
+        try:
+            import keyring
+            has_keyring = bool(keyring.get_password("openflow", "sarvam_api_key"))
+        except Exception:
+            pass
     detail = f"env={'yes' if has_env else 'no'} keychain={'yes' if has_keyring else 'no'}"
     return _check("sarvam_key", has_env or has_keyring, detail, f"Sarvam key: {detail}")
 

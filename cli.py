@@ -11,7 +11,7 @@ Usage:
   python -m openflow snippets remove "my email"
   python -m openflow history [--limit 20]
   python -m openflow config path
-  python -m openflow key set groq|anthropic   # fast cleanup LLM key → Keychain
+  python -m openflow key set groq|anthropic   # fast cleanup LLM key → ~/.openflow/.env
   python -m openflow hub [page]      # open the main window (home, history, …)
   python -m openflow supervise       # (LaunchAgent guard) restart OpenFlow if it died or hung
 """
@@ -78,6 +78,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         # It holds the lock but doesn't answer: the window couldn't reach
         # it either. Replace it.
         print(f"[cli] OpenFlow (pid {hung.pid}) isn't responding; restarting it.", flush=True)
+        supervisor.note_restart("launch", "not answering when OpenFlow was opened",
+                                pid=hung.pid)
         supervisor.terminate(hung.pid)
         fd = acquire_daemon_lock(DAEMON_LOCK, wait_s=TAKEOVER_WAIT_S)
         if fd is None:
@@ -244,56 +246,26 @@ def _cmd_history(args: argparse.Namespace) -> int:
 
 
 def _cmd_key_set(args: argparse.Namespace) -> int:
-    """Store a fast cleanup provider's key in the Keychain. With [cleanup]
-    provider = "auto" (the default) the daemon switches to it on restart."""
+    """Store a fast cleanup provider's key in ~/.openflow/.env (owner-only).
+    With [cleanup] provider = "auto" (the default) the daemon switches to it
+    on restart. Never the Keychain: it asked for the login password on every
+    launch of a rebuilt app (2026-10-21)."""
     import getpass
-    import keyring
-    import keyring.errors
+    import keys
     from llm import FAST_PROVIDERS
-    from sarvam import KEYRING_SERVICE
     key = (getpass.getpass(f"{args.provider} API key: ") or "").strip()
     if not key:
         print("No key entered; nothing changed.")
         return 1
-    import keys
-    if not keys.save_shared(KEYRING_SERVICE, FAST_PROVIDERS[args.provider]["keyring_user"], key):
-        print("Saved, but only for this program: the OpenFlow app may be refused it.")
-    print(f"Saved. Restart OpenFlow to use {args.provider} for cleanup.")
-    return 0
-
-
-def _cmd_key_repair(args: argparse.Namespace) -> int:
-    """Re-save a stored key so the installed app may read it too (a key
-    saved before 2026-10-16 is readable only by the program that saved it).
-    Run it with that program, e.g. the repo's .venv/bin/python openflow.py."""
-    import keyring
-    import keys
-    from llm import FAST_PROVIDERS
-    from sarvam import KEYRING_SERVICE
-    user = FAST_PROVIDERS[args.provider]["keyring_user"]
-    try:
-        key = (keyring.get_password(KEYRING_SERVICE, user) or "").strip()
-    except Exception as e:
-        print(f"Couldn't read the {args.provider} key: {e}")
-        return 1
-    if not key:
-        print(f"No {args.provider} key stored. Use `openflow key set {args.provider}`.")
-        return 1
-    if not keys.save_shared(KEYRING_SERVICE, user, key):
-        print("Couldn't widen the key's access; it is saved as before.")
-        return 1
-    print(f"Done: OpenFlow.app can read the {args.provider} key. Restart OpenFlow.")
+    path = keys.save_env(FAST_PROVIDERS[args.provider]["env"], key)
+    print(f"Saved to {path}. Restart OpenFlow to use {args.provider}.")
     return 0
 
 
 def _cmd_key_clear(args: argparse.Namespace) -> int:
-    import keyring
-    import keyring.errors
+    import keys
     from llm import FAST_PROVIDERS
-    from sarvam import KEYRING_SERVICE
-    try:
-        keyring.delete_password(KEYRING_SERVICE, FAST_PROVIDERS[args.provider]["keyring_user"])
-    except keyring.errors.PasswordDeleteError:
+    if not keys.remove_env(FAST_PROVIDERS[args.provider]["env"]):
         print(f"No {args.provider} key stored.")
         return 0
     print("Removed. Restart OpenFlow to go back to Sarvam for cleanup.")
@@ -427,8 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     k = sub.add_parser("key", help="store a fast cleanup LLM key (groq, anthropic)")
     ksub = k.add_subparsers(dest="kcmd", required=True)
-    for name, fn in (("set", _cmd_key_set), ("clear", _cmd_key_clear),
-                     ("repair", _cmd_key_repair)):
+    for name, fn in (("set", _cmd_key_set), ("clear", _cmd_key_clear)):
         kp = ksub.add_parser(name)
         kp.add_argument("provider", choices=["groq", "anthropic"])
         kp.set_defaults(func=fn)

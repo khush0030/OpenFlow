@@ -2,7 +2,7 @@
 
 Every control writes config.toml the moment it changes (the daemon polls
 the file and applies it live); the header says "Saved" after each write and
-shows the error instead when one fails. The Sarvam key goes to the Keychain,
+shows the error instead when one fails. The Sarvam key goes to ~/.openflow/.env,
 never to config.toml.
 """
 from __future__ import annotations
@@ -71,19 +71,20 @@ def _login_item():
         return None
 
 
+# Named for the Keychain they used to read; since 2026-10-21 the key lives
+# in ~/.openflow/.env (keys.save_env), which never shows a password prompt.
 def keychain_read() -> str:
     try:
-        import keyring
-        from sarvam import KEYRING_SERVICE, KEYRING_USER
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_USER) or ""
+        from sarvam import DEFAULT_API_KEY_ENV, find_api_key
+        return find_api_key(DEFAULT_API_KEY_ENV) or ""
     except Exception:
         return ""
 
 
 def keychain_save(key: str) -> None:
     import keys
-    from sarvam import KEYRING_SERVICE, KEYRING_USER
-    keys.save_shared(KEYRING_SERVICE, KEYRING_USER, key)
+    from sarvam import DEFAULT_API_KEY_ENV
+    keys.save_env(DEFAULT_API_KEY_ENV, key)
 
 
 def _env_files() -> list[Path]:
@@ -118,22 +119,18 @@ def _env_file_value(path: Path, name: str) -> str:
 
 def key_source(env_name: str = "SARVAM_API_KEY") -> tuple[str, str] | None:
     """Where the Sarvam key dictation will use comes from, mirroring
-    sarvam.find_api_key's order (environment → Keychain → .env files):
-    ("keychain", ""), ("file", "~/.openflow/.env"), ("env", "SARVAM_API_KEY"),
-    or None. Values are compared in memory only, never shown. A variable
-    that config.load_env copied from a file is reported as that file."""
-    kc = (keychain_read() or "").strip()
+    sarvam.find_api_key's order (environment → .env files; the Keychain is
+    opt-in and not reported): ("file", "~/.openflow/.env"),
+    ("env", "SARVAM_API_KEY"), or None. Values are compared in memory only,
+    never shown. A variable that config.load_env copied from a file is
+    reported as that file."""
     env = os.environ.get(env_name, "").strip()
     files = [(p, _env_file_value(p, env_name)) for p in _env_files()]
     if env:
-        if kc and env == kc:
-            return ("keychain", "")
         for p, v in files:
             if v and v == env:
                 return ("file", _home_short(str(p)))
         return ("env", env_name)
-    if kc:
-        return ("keychain", "")
     for p, v in files:
         if v:
             return ("file", _home_short(str(p)))
@@ -188,8 +185,8 @@ def fallback_stt_text(cfg: dict) -> tuple[str, bool]:
         return "Off ([failover] stt in config.toml).", False
     if fallback_key_found("groq", cfg):
         return "Groq Whisper is ready: key found.", True
-    return ("Not set up: add a Groq key (Keychain account groq_api_key, or "
-            "OPENFLOW_GROQ_API_KEY) and Groq Whisper takes over when Sarvam can't."), False
+    return ("Not set up: add a Groq key (`openflow key set groq`, or "
+            "OPENFLOW_GROQ_API_KEY in ~/.openflow/.env) and Groq Whisper takes over when Sarvam can't."), False
 
 
 def fallback_cleanup_text(cfg: dict, *, sarvam_key: bool) -> str:
@@ -764,7 +761,7 @@ class SettingsPage(Page):
         self.key_test.clicked.connect(lambda: self._safe(self._test_key))
         self.key_field.returnPressed.connect(lambda: self._safe(self._save_key))
         key_row = C.Row("API key", "One Sarvam key for speech-to-text and cleanup. "
-                        "Saving puts it in the Keychain, never in config.toml.",
+                        "Saving puts it in ~/.openflow/.env (only you can read it), never in config.toml.",
                         self.key_field, self.key_save, self.key_test, below=True, fill=True)
         self.key_status = QLabel("")
         self.key_status.setFont(S.sans(S.T_SMALL))
@@ -838,11 +835,11 @@ class SettingsPage(Page):
             keychain_save(key)
         except Exception as e:
             log_exception("hub.settings", "keychain write failed", e)
-            self._key_status(f"Couldn't save to the Keychain: {e}", S.DANGER)
+            self._key_status(f"Couldn't save the key: {e}", S.DANGER)
             return
         os.environ[self._key_env()] = key
         self.key_field.clear()
-        self._key_status("Saved to the Keychain.", S.SAGE_TEXT)
+        self._key_status("Saved.", S.SAGE_TEXT)
         self._key_placeholder()
 
     def _test_key(self) -> None:

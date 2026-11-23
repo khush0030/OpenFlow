@@ -19,7 +19,7 @@ class Clock:
 
 def make(probe):
     dumps: list[str] = []
-    return hang_watch.Watchdog([probe], dump=dumps.append), dumps
+    return hang_watch.Watchdog([probe], dump=dumps.append, sampler=None), dumps
 
 
 def test_a_main_loop_that_stops_answering_gets_its_stacks_dumped_once(monkeypatch):
@@ -90,3 +90,27 @@ def test_faulthandler_writes_to_the_error_log(monkeypatch, tmp_path):
             faulthandler.disable()
         if hang_watch._fault_file is not None:
             hang_watch._fault_file.close()
+
+
+def test_a_main_loop_stall_also_takes_one_native_sample():
+    # 2026-11-12/15: the stuck main thread showed only runEventLoop (native).
+    t = [0.0]
+    probe = hang_watch.MainLoopProbe(lambda fn: None, clock=lambda: t[0], limit_s=8.0)
+    samples: list[int] = []
+    dumps: list[str] = []
+    dog = hang_watch.Watchdog([probe], dump=dumps.append,
+                              sampler=lambda: samples.append(1) or "/tmp/x.txt")
+    dog.check()                 # sends the ping
+    t[0] = 9.0
+    dog.check()
+    dog.check()                 # still stuck: no second sample
+    assert samples == [1] and len(dumps) == 1
+
+
+def test_a_pipeline_stall_takes_no_native_sample():
+    samples: list[int] = []
+    probe = hang_watch.Probe("pipeline worker", lambda: 9.0)
+    dog = hang_watch.Watchdog([probe], dump=lambda s: None,
+                              sampler=lambda: samples.append(1) or "x")
+    dog.check()
+    assert samples == []

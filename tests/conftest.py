@@ -20,6 +20,10 @@ openflow_logger._LOG_DIR = _TEST_LOG_DIR
 openflow_logger._MAIN_LOG = _TEST_LOG_DIR / "openflow.log"
 openflow_logger._ERROR_LOG = _TEST_LOG_DIR / "errors.log"
 
+# Same for events.jsonl and the run-state / restart notes (events.py).
+import events
+events._dir_override = _TEST_LOG_DIR
+
 import login_item
 import sounds
 import stream_stt
@@ -36,6 +40,13 @@ sounds._load = lambda cue: None
 import output_devices
 output_devices.outputs = lambda: (None, None)
 sounds._probe = lambda uid: True
+
+
+@pytest.fixture(autouse=True)
+def _events_in_a_throwaway_dir(monkeypatch, tmp_path_factory):
+    # Every test gets its own events dir (not tmp_path: tests list it), so a
+    # test reading events.jsonl sees only its own events.
+    monkeypatch.setattr(events, "_dir_override", tmp_path_factory.mktemp("openflow-events"))
 
 
 @pytest.fixture(autouse=True)
@@ -155,3 +166,12 @@ def _hub_calls_inline(request, monkeypatch):
     from ui.hub import workers
     monkeypatch.setattr(workers, "run_in_thread", _sync_run)
     monkeypatch.setattr(workers, "REFRESH_DELAY_MS", 0)
+
+
+@pytest.fixture(autouse=True)
+def _never_write_real_env_file(monkeypatch, tmp_path):
+    # `key set` and the Settings key field write ~/.openflow/.env; a test
+    # once saved a fake "gsk-123" over the user's real keys there.
+    import keys
+    monkeypatch.setattr(keys, "env_file", lambda: tmp_path / ".env")
+    monkeypatch.delenv("OPENFLOW_KEYCHAIN", raising=False)

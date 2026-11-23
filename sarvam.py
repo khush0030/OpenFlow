@@ -45,39 +45,12 @@ def find_api_key(
     api_key_env: str = DEFAULT_API_KEY_ENV,
     keyring_user: str = KEYRING_USER,
 ) -> str | None:
-    """Env → Keychain (service "openflow", account `keyring_user`) →
-    ~/.openflow/.env / repo .env. None if the key is nowhere."""
+    """Env → ~/.openflow/.env / repo .env → Keychain (only with
+    OPENFLOW_KEYCHAIN=1). None if the key is nowhere."""
     return lookup_api_key(api_key_env, keyring_user)[0]
 
 
-def lookup_api_key(
-    api_key_env: str = DEFAULT_API_KEY_ENV,
-    keyring_user: str = KEYRING_USER,
-) -> tuple[str | None, str | None, str | None]:
-    """find_api_key, with where the key came from ("env", "keychain",
-    ".env") and the Keychain's error when it refused to answer (e.g.
-    -128, access denied): (key, source, keychain_error)."""
-    load_env()
-    key = os.environ.get(api_key_env, "").strip()
-    if key:
-        return key, "env", None
-    keychain_error = None
-    try:
-        import keyring  # type: ignore
-        key = (keyring.get_password(KEYRING_SERVICE, keyring_user) or "").strip()
-        if key:
-            os.environ[api_key_env] = key
-            return key, "keychain", None
-    except Exception as e:
-        keychain_error = str(e) or type(e).__name__
-        print(f"[sarvam] keyring read failed ({keyring_user}): {e}", flush=True)
-        # Saved by keys.save_shared: readable through /usr/bin/security even
-        # when this build's own signature is refused (2026-10-16).
-        import keys
-        key = keys.read_shared(KEYRING_SERVICE, keyring_user)
-        if key:
-            os.environ[api_key_env] = key
-            return key, "keychain", None
+def _from_env_files(api_key_env: str) -> str | None:
     for env_path in (
         os.path.expanduser("~/.openflow/.env"),
         os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
@@ -94,15 +67,55 @@ def lookup_api_key(
                     if k.strip() == api_key_env:
                         key = v.strip().strip('"').strip("'")
                         if key:
-                            os.environ[api_key_env] = key
-                            return key, ".env", None
+                            return key
         except Exception:
             pass
+    return None
+
+
+def lookup_api_key(
+    api_key_env: str = DEFAULT_API_KEY_ENV,
+    keyring_user: str = KEYRING_USER,
+) -> tuple[str | None, str | None, str | None]:
+    """find_api_key, with where the key came from ("env", ".env",
+    "keychain") and the Keychain's error when it refused to answer (e.g.
+    -128, access denied): (key, source, keychain_error).
+
+    The Keychain is last and opt-in (keys.keychain_enabled): each rebuilt
+    bundle has a new signature, so reading it asked for the login password
+    once per key on every launch (2026-10-21)."""
+    load_env()
+    key = os.environ.get(api_key_env, "").strip()
+    if key:
+        return key, "env", None
+    key = _from_env_files(api_key_env)
+    if key:
+        os.environ[api_key_env] = key
+        return key, ".env", None
+    import keys
+    if not keys.keychain_enabled():
+        return None, None, None
+    keychain_error = None
+    try:
+        import keyring  # type: ignore
+        key = (keyring.get_password(KEYRING_SERVICE, keyring_user) or "").strip()
+        if key:
+            os.environ[api_key_env] = key
+            return key, "keychain", None
+    except Exception as e:
+        keychain_error = str(e) or type(e).__name__
+        print(f"[sarvam] keyring read failed ({keyring_user}): {e}", flush=True)
+        # Saved by keys.save_shared: readable through /usr/bin/security even
+        # when this build's own signature is refused (2026-10-16).
+        key = keys.read_shared(KEYRING_SERVICE, keyring_user)
+        if key:
+            os.environ[api_key_env] = key
+            return key, "keychain", None
     return None, None, keychain_error
 
 
 def resolve_api_key(api_key_env: str = DEFAULT_API_KEY_ENV) -> str:
-    """Env → Keychain → ~/.openflow/.env / repo .env. Raises if missing."""
+    """Env → ~/.openflow/.env / repo .env → Keychain (opt-in). Raises if missing."""
     key = find_api_key(api_key_env)
     if key:
         return key

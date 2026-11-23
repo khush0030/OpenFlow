@@ -508,3 +508,21 @@ def test_translate_mode_never_sends_keyterms():
     s.feed(LOUD)
     s.finish()
     assert "keyterms" not in calls[0][0]
+
+
+def test_each_final_goes_to_on_final_with_all_finals_so_far():
+    ws = FakeWS(finals=("Hey team.", "Let me know."))
+    seen = []
+    s = session(ws, on_final=seen.append)
+    s.feed(LOUD)
+    s.finish()
+    assert seen == [["Hey team."], ["Hey team.", "Let me know."]]
+    assert s.finals() == ["Hey team.", "Let me know."]
+
+
+def test_a_raising_final_callback_does_not_break_the_stream():
+    def boom(_):
+        raise RuntimeError("x")
+    s = session(FakeWS(finals=("Hey team.",)), on_final=boom)
+    s.feed(LOUD)
+    assert s.finish().transcript == "Hey team."

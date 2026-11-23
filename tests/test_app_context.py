@@ -32,7 +32,7 @@ def system_prompt(monkeypatch, **kw) -> str:
     ("Slack", "chat"), ("WhatsApp", "chat"), ("Mail", "email"), ("Mail.app", "email"),
     ("Microsoft Outlook", "email"), ("Cursor", "code"), ("Visual Studio Code", "code"),
     ("Code", "code"), ("iTerm2", "code"), ("Terminal", "code"),
-    ("Notes", None), ("", None), (None, None),
+    ("Notes", "doc"), ("Finder", None), ("", None), (None, None),
 ])
 def test_app_kind(app, kind):
     assert app_kind(app) == kind
@@ -260,3 +260,17 @@ def test_verbatim_grammar_pass_can_be_turned_off(daemon):
     daemon.cfg["formatting"] = {"verbatim_grammar": False}
     assert _verbatim(daemon, "Let me know how that works for the team.") == \
         "let me know how does that work for the team"
+
+
+def test_short_verbatim_take_skips_the_grammar_call(daemon):
+    calls = []
+    daemon.ai.cleanup = lambda text, mode=None, **kw: calls.append(mode) or text
+    assert daemon._post_process("Can you host it on their own link?",
+                                tone=ToneMode.VERBATIM) == "Can you host it on their own link?"
+    assert calls == []
+
+
+def test_short_verbatim_take_with_a_stumble_still_gets_the_grammar_call(daemon):
+    daemon.ai.cleanup = lambda text, mode=None, **kw: "It is very slow."
+    assert daemon._post_process("The it is very slow.", tone=ToneMode.VERBATIM) == \
+        "It is very slow."

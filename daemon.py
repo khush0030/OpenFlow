@@ -75,7 +75,7 @@ import config as cfg_mod
 from openflow_logger import get_logger, log_exception
 
 _log = get_logger("daemon")
-from audio import (NO_INPUT_RMS, SOFT_SPEECH_FACTOR, Recorder, RecorderConfig, heard_nothing,
+from audio import (NO_INPUT_RMS, MicBusy, SOFT_SPEECH_FACTOR, Recorder, RecorderConfig, heard_nothing,
                    heard_speech, loudest_rms, low_energy)
 from transcribe import Transcriber, TranscribeOptions, is_phantom
 # Use NSEvent-backed listener by default (works correctly under rumps NSApp).
@@ -102,6 +102,7 @@ from paste import MAX_FIELD_CHARS, ax_field_text, ax_same_element
 from snippets import Snippets
 import formatting
 import screen_context
+from prefetch import GrammarPrefetch
 import command_mode
 from prompts import app_kind as prompts_app_kind
 from history import STATUS_FAILED, STATUS_NO_SPEECH, UNTRANSCRIBED, History
@@ -117,6 +118,7 @@ from widget_channel import EDIT_OVERLAY_SOCKET_PATH, WidgetServer
 from control_channel import ControlServer
 from config_apply import plan_changes, resolve_hotkeys
 import hang_watch
+import events
 import sounds
 
 
@@ -270,6 +272,7 @@ class RunContext:
     record_s: float | None = None  # stop handler -> audio in hand (recorder.stop)
     keyup_queue_s: float | None = None  # key-up event -> its stop handler ran
     stream: object = None          # the take's StreamingSession, if streamed
+    prefetch: object = None        # its GrammarPrefetch (Verbatim), if any
     # Names on screen at key-down (screen_context.py); in memory only.
     screen_terms: tuple[str, ...] = ()
     # Command mode (edit hotkey, nothing selected): its command_mode.Pending.
@@ -524,6 +527,12 @@ class Daemon:
             streaming=sarvam_cfg.get("streaming", "auto"),
             # Provider failover: Groq Whisper after Sarvam ([failover] read per take).
             fallback=lambda: keys.fallback_stt(self.cfg, self._keys),
+            # [stt] stream_provider: the take's realtime stream (elevenlabs_stt).
+            stream_provider=(self.cfg.get("stt") or {}).get("stream_provider", "sarvam"),
+            elevenlabs_key=lambda: keys.elevenlabs_key(self.cfg, self._keys),
+            elevenlabs_model=(self.cfg.get("stt") or {}).get(
+                "elevenlabs_model", "scribe_v2_realtime"),
+            elevenlabs_clean=(self.cfg.get("stt") or {}).get("elevenlabs_clean", True),
         )
         self._stream_enabled = True   # see _open_stream
         self._stream = None
@@ -534,8 +543,8 @@ class Daemon:
             model=sarvam_cfg.get("chat_model", "sarvam-105b"),
             max_tokens=int(sarvam_cfg.get("max_tokens", 1024)),
             api_key_env=sarvam_cfg.get("api_key_env", "SARVAM_API_KEY"),
-        ), provider=llm.with_failover(make_cleanup_provider(self.cfg), self.cfg,
-                                      find_key=self._keys.find))
+        ))
+        self._set_cleanup_providers(self._keys.find)
         print(f"[daemon] cleanup LLM: {self.ai.provider.name} "
               f"({self.ai.provider.model})", flush=True)
         self._warm_enabled = True     # see _warm_up
@@ -612,6 +621,8 @@ class Daemon:
             log_exception("daemon.history", "history prune failed", e)
 
     def shutdown(self) -> None:
+        # An orderly quit (tray, Dock, ⌘Q): the next start says "clean".
+        events.mark_clean_exit("quit")
         self._stop_evt.set()
         self._wake_pump()
 
@@ -720,8 +731,14 @@ class Daemon:
         if default is not None and tone.value != default:
             return tone
         name = getattr(target, "name", None)
-        override = cfg_mod.app_tone(self.cfg.get("apps"), name,
-                                    getattr(target, "bundle_id", None))
+        site = getattr(target, "site", "") or ""
+        # A site in a browser ("Gmail" = "professional") before the browser.
+        override = (cfg_mod.app_tone(self.cfg.get("apps"), site) if site else None)
+        if override is None:
+            override = cfg_mod.app_tone(self.cfg.get("apps"), name,
+                                        getattr(target, "bundle_id", None))
+        else:
+            name = site
         if override is None:
             return tone
         try:
@@ -731,10 +748,12 @@ class Daemon:
             return tone
 
     def _context_app(self, target) -> str | None:
-        """App name for the cleanup prompt's context hint, if enabled."""
+        """App name for the cleanup prompt's context hint, if enabled: the
+        site in a browser ("Gmail", "ChatGPT"), else the app's name."""
         if not (self.cfg.get("apps") or {}).get("context_hints", True):
             return None
-        return getattr(target, "name", None) or get_active_app()
+        return (getattr(target, "site", "") or getattr(target, "name", None)
+                or get_active_app())
 
     def _active_snippets(self) -> Snippets | None:
         """The snippet store, re-read if snippets.json changed; None when
@@ -784,9 +803,13 @@ class Daemon:
         """Verbatim's punctuation and grammar pass ([formatting]
         verbatim_grammar): one model call, kept only if it put in no
         content word the speaker didn't say and dropped at most a couple
-        (grammar fixes like "how does that work" -> "how that works")."""
+        (grammar fixes like "how does that work" -> "how that works").
+        A short take with no stumble in it skips the call."""
         fmt = {**cfg_mod.DEFAULTS["formatting"], **(self.cfg.get("formatting") or {})}
         if not fmt.get("verbatim_grammar", True) or len(text.split()) <= 3:
+            return text
+        if (len(text.split()) <= int(fmt.get("grammar_skip_words", 9))
+                and not formatting.has_stumble(text)):
             return text
         try:
             out = self.ai.cleanup(text, mode="verbatim_grammar",
@@ -823,10 +846,11 @@ class Daemon:
     def _post_process(self, raw: str, tone: ToneMode | None = None,
                       language: LanguageMode | None = None, target=None,
                       *, skip_trivial: bool = True,
-                      screen_terms: tuple[str, ...] = ()) -> str:
+                      screen_terms: tuple[str, ...] = (), prefetch=None) -> str:
         """Dictionary + cleanup for the current modes, or the given ones
         (control `rerun`, which always cleans up: the user asked for it).
-        target: the paste target, for the app context."""
+        target: the paste target, for the app context. prefetch: the take's
+        GrammarPrefetch, whose pieces stand in for Verbatim's grammar pass."""
         if not raw:
             return ""
         threshold = int(self.cfg["dictionary"].get("fuzzy_threshold", 85))
@@ -890,7 +914,18 @@ class Daemon:
                 email = prompts_app_kind(self._context_app(target)) == "email"
             structure = formatting.detect(corrected, email=email)
         if m_tone == "verbatim":
-            corrected = self._verbatim_grammar(corrected, target, m_lang, screen_terms)
+            joined = None
+            if prefetch is not None and not slots:
+                joined = prefetch.result(
+                    raw, tone=m_tone, language=m_lang,
+                    clean_tail=lambda t: self._grammar_piece(t, target, m_lang, screen_terms))
+            if joined is not None:
+                # Pieces were cleaned before the names on screen were read.
+                if screen_terms:
+                    joined = screen_context.correct(joined, list(screen_terms), threshold)
+                corrected = formatting.repair_seams(joined)
+            else:
+                corrected = self._verbatim_grammar(corrected, target, m_lang, screen_terms)
             if structure:
                 return done(self._format_verbatim(corrected, email=email))
             return done(corrected)
@@ -1046,14 +1081,21 @@ class Daemon:
                 with sounds.mic_opening():
                     self.recorder.start()
         except Exception as e:
-            # No input would open (device busy / gone). Say so on screen
-            # instead of leaving the widget recording nothing.
+            # No input would open (device busy / gone), or CoreAudio stalled
+            # past the open timeout. Say so on screen instead of leaving the
+            # widget recording nothing.
             log_exception("daemon.audio", "microphone failed to start", e)
             self._drop_stream()
             self._screen = None
             self.state.recording = RecordingState.IDLE
             self.state.notify()
-            self._flow.no_audio(None, None)
+            if isinstance(e, MicBusy):
+                events.emit(events.MIC_BUSY, error=events.short_error(e))
+                self._flow.mic_busy()
+            else:
+                self._take_event(events.FAILED, error=f"microphone would not open: "
+                                                      f"{events.short_error(e)}")
+                self._flow.no_audio(None, None)
             return False
         t_mic = time.monotonic()
         self._recording_since = t_mic      # the hands-free cap counts from here
@@ -1063,7 +1105,8 @@ class Daemon:
             self._paste_target = remembered
             print(
                 f"[daemon] paste target → {remembered.name} "
-                f"ax={'yes' if remembered.ax_element is not None else 'no'}",
+                + (f"({remembered.site}) " if getattr(remembered, "site", "") else "")
+                + f"ax={'yes' if remembered.ax_element is not None else 'no'}",
                 flush=True,
             )
         t_target = time.monotonic()
@@ -1143,17 +1186,57 @@ class Daemon:
         if not getattr(self, "_stream_enabled", False):
             return
         try:
-            opts = self._stt_opts(self._tone_for(self._paste_target))
-            stream = self.transcriber.begin_stream(opts)
+            tone = self._tone_for(self._paste_target)
+            opts = self._stt_opts(tone)
+            prefetch = self._grammar_prefetch(tone, self._paste_target)
+            stream = self.transcriber.begin_stream(
+                opts, on_final=prefetch.on_finals if prefetch else None)
         except Exception as e:
             print(f"[daemon] streaming skipped: {e}", flush=True)
             return
         if stream is not None:
             self._stream = stream
+            self._prefetch = prefetch
             self.recorder.attach(stream.feed)   # with the blocks it missed
 
+    def _set_cleanup_providers(self, find_key) -> None:
+        """[cleanup]'s provider for the AI calls, in the failover chain, and
+        Verbatim's own model ([cleanup] groq_verbatim_model) if it has one."""
+        kw = {"find_key": find_key} if find_key is not None else {}
+        primary = make_cleanup_provider(self.cfg)
+        self.ai.provider = llm.with_failover(primary, self.cfg, **kw)
+        self.ai.verbatim_provider = llm.make_verbatim_provider(self.cfg, primary, **kw)
+        if self.ai.verbatim_provider is not None:
+            print(f"[daemon] verbatim LLM: {self.ai.verbatim_provider.name} "
+                  f"({self.ai.verbatim_provider.model})", flush=True)
+
+    def _grammar_prefetch(self, tone: ToneMode, target) -> GrammarPrefetch | None:
+        """Verbatim's grammar pass on the utterances finished while the user
+        talks (prefetch.py); None for tones and languages that don't use it."""
+        fmt = {**cfg_mod.DEFAULTS["formatting"], **(self.cfg.get("formatting") or {})}
+        language = self.state.language.value
+        if (tone != ToneMode.VERBATIM or not fmt.get("verbatim_grammar", True)
+                or language in ("en_to_hi", "hi_roman")):
+            return None
+        return GrammarPrefetch(
+            lambda text: self._grammar_piece(text, target, language),
+            tone=tone.value, language=language,
+            min_words=int(fmt.get("grammar_skip_words", 9)) + 1)
+
+    def _grammar_piece(self, raw: str, target, language: str,
+                       screen_terms: tuple[str, ...] = ()) -> str:
+        """One piece of a take through _post_process's Verbatim steps:
+        dictionary, names on screen, seam repairs, then the grammar pass."""
+        threshold = int(self.cfg["dictionary"].get("fuzzy_threshold", 85))
+        text = self.dictionary.correct(raw, threshold=threshold)
+        if screen_terms:
+            text = screen_context.correct(text, list(screen_terms), threshold)
+        text = formatting.repair_seams(text)
+        return self._verbatim_grammar(text, target, language, screen_terms)
+
     def _take_stream(self):
-        """Detach the take's stream from the recorder; None if not streaming."""
+        """Detach the take's stream from the recorder; None if not streaming.
+        Its prefetch, if any, goes to _take_prefetch."""
         stream = getattr(self, "_stream", None)
         self._stream = None
         if stream is not None:
@@ -1166,11 +1249,21 @@ class Daemon:
         hear you): close its stream. Undo/Retry replay through batch."""
         if ctx.stream is not None:
             ctx.stream.abort()
+        if ctx.prefetch is not None:
+            ctx.prefetch.cancel()
+
+    def _take_prefetch(self):
+        prefetch = getattr(self, "_prefetch", None)
+        self._prefetch = None
+        return prefetch
 
     def _drop_stream(self) -> None:
         stream = self._take_stream()
         if stream is not None:
             stream.abort()
+        prefetch = self._take_prefetch()
+        if prefetch is not None:
+            prefetch.cancel()
 
     def _start_screen_capture(self, target) -> None:
         """Key-down: read the names on screen in the background (never
@@ -1364,7 +1457,8 @@ class Daemon:
         mode and against the same paste target / selection."""
         if isinstance(ctx, RunContext):
             # The user waited on the card: key-up time no longer means anything.
-            ctx = replace(ctx, keyup_at=None, record_s=None, keyup_queue_s=None, stream=None)
+            ctx = replace(ctx, keyup_at=None, record_s=None, keyup_queue_s=None, stream=None,
+                          prefetch=None)
         self._start_worker(audio, ctx, run)
 
     def _save_widget_setting(self, key: str, value: str) -> None:
@@ -1449,12 +1543,20 @@ class Daemon:
             if hasattr(transcriber, "set_streaming"):
                 transcriber.set_streaming(streaming)
             print(f"[daemon] streaming STT -> {streaming}", flush=True)
+        # [stt] stream_provider / elevenlabs_model: read per take too.
+        if isinstance(fresh.get("stt"), dict) and fresh["stt"] != self.cfg.get("stt"):
+            self.cfg["stt"] = fresh["stt"]
+            transcriber = getattr(self, "transcriber", None)
+            if hasattr(transcriber, "set_stream_provider"):
+                transcriber.set_stream_provider(fresh["stt"].get("stream_provider", "sarvam"),
+                                                fresh["stt"].get("elevenlabs_model"),
+                                                fresh["stt"].get("elevenlabs_clean", True))
+            print(f"[daemon] stream provider -> "
+                  f"{fresh['stt'].get('stream_provider', 'sarvam')}", flush=True)
         if ch.cleanup is not None:
             self.cfg["cleanup"] = ch.cleanup
             cache = getattr(self, "_keys", None)
-            self.ai.provider = llm.with_failover(
-                make_cleanup_provider(self.cfg), self.cfg,
-                **({"find_key": cache.find} if cache is not None else {}))
+            self._set_cleanup_providers(cache.find if cache is not None else None)
             print(f"[daemon] cleanup LLM -> {self.ai.provider.name} "
                   f"({self.ai.provider.model})", flush=True)
         # [failover]: read per take (groq_stt.from_config) and per failure (llm).
@@ -1652,9 +1754,12 @@ class Daemon:
         audio = self.recorder.stop()
         record_s = time.monotonic() - handler_at
         stream = self._take_stream()
+        prefetch = self._take_prefetch()
         if audio.size == 0:
             if stream is not None:
                 stream.abort()
+            if prefetch is not None:
+                prefetch.cancel()
             # Either another thread (✓/✕ racing the key release) already
             # stopped this recording — only that winner drives the flow — or
             # the tap was too short to capture a single block.
@@ -1670,6 +1775,7 @@ class Daemon:
                          command=getattr(self, "_command", None) if edit_mode else None,
                          keyup_at=keyup_at, record_s=record_s,
                          keyup_queue_s=handler_at - keyup_at, stream=stream,
+                         prefetch=prefetch if stream is not None else None,
                          screen_terms=self._screen_terms())
         if self._cancel_pending:
             # ✕ / Esc: keep the audio for 5 s so Undo can bring it back.
@@ -1681,6 +1787,7 @@ class Daemon:
             self.state.notify()
             print("[daemon] recording cancelled (undo available).", flush=True)
             self._abort_stream(ctx)
+            self._take_event(events.CANCELLED, ctx, audio)
             self._flow.cancelled(audio, ctx)
             return
         sr = self.cfg["audio"]["sample_rate"]
@@ -1691,6 +1798,7 @@ class Daemon:
             if take is not None:
                 self._disarm_edit()   # a one-step take is over; don't leave it armed
             self._abort_stream(ctx)
+            self._take_event(f"{events.DISCARDED}:too_short", ctx, audio)
             self.state.recording = RecordingState.IDLE
             self.state.notify()
             self._flow.done()
@@ -1704,6 +1812,8 @@ class Daemon:
             if take is not None:
                 self._disarm_edit()
             self._abort_stream(ctx)
+            self._take_event(f"{events.DISCARDED}:no_input", ctx, audio,
+                             error="can't hear you: mic muted or wrong input?")
             self.state.recording = RecordingState.IDLE
             self.state.notify()
             self._flow.no_audio(audio, ctx)
@@ -1720,6 +1830,7 @@ class Daemon:
             if take is not None:
                 self._disarm_edit()
             self._abort_stream(ctx)
+            self._take_event(f"{events.DISCARDED}:no_speech", ctx, audio)
             self.state.recording = RecordingState.IDLE
             self.state.notify()
             self._flow.done()
@@ -2255,6 +2366,49 @@ class Daemon:
         print(f"[daemon] pipeline run {run} cancelled {where} — result discarded", flush=True)
         return True
 
+    def _take_event(self, outcome: str, ctx: RunContext | None = None, audio=None, *,
+                    error=None, tone=None, stt_path: str | None = None,
+                    timings: dict | None = None, cleanup_provider=None,
+                    paste_status: str | None = None, words: int | None = None) -> None:
+        """How this take ended: one `take` line in events.jsonl (events.py),
+        plus `stt_fallback` when the stream (or the upload) lost the STT
+        race. Word counts only, never the text. Never raises."""
+        try:
+            ctx = ctx or RunContext()
+            stream = ctx.stream
+            provider = getattr(stream, "provider", "sarvam") if stream is not None else None
+            sr = (getattr(self, "cfg", None) or {}).get("audio", {}).get("sample_rate") or 16000
+            state = getattr(self, "state", None)
+            tone = tone if tone is not None else getattr(state, "tone", None)
+            lang = getattr(state, "language", None)
+            mode = ("command" if ctx.command is not None else "edit") if ctx.edit_mode \
+                else "dictation"
+            events.emit(
+                events.TAKE,
+                app=getattr(ctx.target, "name", None) or None,
+                tone=getattr(tone, "value", tone),
+                lang=getattr(lang, "value", lang),
+                mode=mode,
+                rerun=ctx.keyup_at is None,
+                duration_s=round(getattr(audio, "size", 0) / sr, 2) if audio is not None else None,
+                words=words,
+                stt_provider=provider,
+                stt_path=stt_path,
+                timings={k: round(v, 3) for k, v in (timings or {}).items()
+                         if isinstance(v, (int, float))},
+                cleanup_provider=cleanup_provider,
+                outcome=outcome,
+                paste_status=paste_status,
+                error=events.short_error(error) if error is not None else None,
+            )
+            first = "stream" if stream is not None else "upload"
+            if stt_path and stt_path != first:
+                events.emit(events.STT_FALLBACK, failed=first,
+                            provider=provider if stream is not None else "sarvam",
+                            won=stt_path, app=getattr(ctx.target, "name", None) or None)
+        except Exception:
+            pass
+
     def _pipeline_worker(self, audio, ctx: RunContext | None, run: int) -> None:
         ctx = ctx or RunContext()
         target = ctx.target
@@ -2266,6 +2420,8 @@ class Daemon:
             print("[daemon] previous dictation still processing — offering Retry.", flush=True)
             self._abort_stream(ctx)
             self._take_failed(audio, ctx, run)
+            self._take_event(events.FAILED, ctx, audio,
+                             error="previous dictation still processing")
             return
         self._busy_since = time.monotonic()   # hang_watch: a wedged run gets its stacks dumped
         prefetch = self._prefetch_paste(ctx, run)
@@ -2277,12 +2433,16 @@ class Daemon:
         if ctx.record_s is not None:
             timings["record"] = ctx.record_s
         start = ctx.keyup_at if ctx.keyup_at is not None else time.monotonic()
+        # events.jsonl: how this take ended, written once in `finally`.
+        take = {"outcome": events.CANCELLED, "error": None, "tone": None, "stt_path": None,
+                "cleanup_provider": None, "paste_status": None, "words": None}
         try:
             if self._discarded(run, ctx, "before transcription"):
                 self._take_landed(ctx)
                 return  # e.g. cancelled while queued behind another dictation
             t0 = time.monotonic()
             tone = self._tone_for(target)
+            take["tone"] = tone
             if tone != self.state.tone:
                 print(f"[daemon] tone for {getattr(target, 'name', '?')}: {tone.value}", flush=True)
             opts = self._stt_opts(tone)
@@ -2296,6 +2456,7 @@ class Daemon:
                     raw = self.transcriber.transcribe(audio, opts)
             except Exception as e:
                 log_exception("daemon.pipeline", "transcription failed — offering Retry", e)
+                take.update(outcome=events.FAILED, error=e)
                 self._take_failed(audio, ctx, run)
                 return
             t1 = time.monotonic()
@@ -2305,6 +2466,7 @@ class Daemon:
                 timings["encode"] = encode_s
             timings["stt"] = stt_t.get("stt", (t1 - t0) - (encode_s or 0.0))
             stt_path = getattr(self.transcriber, "last_path", None)
+            take["stt_path"] = stt_path
             print(
                 f"[daemon] sarvam-stt {t1-t0:.2f}s "
                 f"via={stt_path or getattr(self.transcriber, 'last_source', 'batch')} "
@@ -2314,6 +2476,7 @@ class Daemon:
                 flush=True,
             )
             if not raw.strip():
+                take["outcome"] = f"{events.DISCARDED}:empty_transcript"
                 self._take_landed(ctx)
                 self._flow.done(run=run) or self._stale(run)
                 return
@@ -2324,6 +2487,7 @@ class Daemon:
                 print("[daemon] dropped a likely made-up transcript (low-energy take) — "
                       "not pasting (kept in History).", flush=True)
                 if not self._discarded(run, ctx, "after transcription"):
+                    take["outcome"] = f"{events.DISCARDED}:phantom"
                     self._take_unheard(audio, ctx, run)
                 else:
                     self._take_landed(ctx)
@@ -2345,17 +2509,21 @@ class Daemon:
                 except Exception as e:
                     # The field is untouched; keep the take for Retry.
                     log_exception("daemon.pipeline", "edit/command LLM call failed — offering Retry", e)
+                    take.update(outcome=events.FAILED, error=e)
                     self._flow.failed(audio, ctx, run=run, reason=WRITE_FAILED) or self._stale(run)
                     return
             else:
                 final = self._post_process(raw, tone=tone, target=target,
-                                           screen_terms=ctx.screen_terms)
+                                           screen_terms=ctx.screen_terms,
+                                           prefetch=ctx.prefetch)
 
             t2 = time.monotonic()
             timings["cleanup"] = t2 - t1
             cleanup_provider = llm.trace_result()
+            take["cleanup_provider"] = cleanup_provider
             print(f"[daemon] post {t2-t1:.2f}s -> {final!r}", flush=True)
             if not final:
+                take["outcome"] = f"{events.DISCARDED}:empty_cleanup"
                 self._take_landed(ctx)
                 self._flow.done(run=run) or self._stale(run)
                 return
@@ -2373,28 +2541,34 @@ class Daemon:
                 editable = (pre.editable if pre is not None and pre.editable_known
                             else focused_editable(target))
             if check_editable and editable is False:
-                set_clipboard(final)   # even if the card can't be shown
-                print("[daemon] no text box focused — showing card", flush=True)
-                self._flow.show_card(final, run=run) or self._stale(run)
+                # Accessibility says no text box has focus, but that is wrong
+                # far more often than right: the ChatGPT desktop app reports
+                # its message box as a plain element (14 of 14 takes went to
+                # the card, 2026-11), and of 16 cards ever shown 15 were in a
+                # text box. Cmd+V anyway: the text also stays on the
+                # clipboard, and Undo takes it back.
+                print(f"[daemon] AX sees no text box in "
+                      f"{getattr(target, 'name', None) or '?'} — pasting anyway", flush=True)
+            self._stop_paste_watch()
+            # The look for the text in the field after Cmd+V runs on a
+            # side thread: the done cue and the next take don't wait it.
+            kw = {"confirm_in_background": True}
+            if pre is not None and pre.before_known:
+                kw["before"] = pre.before
+            paste_status = paste(final, target=target, **kw)
+            take.update(paste_status=paste_status, words=len(final.split()),
+                        outcome=events.PASTED if paste_status == "pasted" else events.CARD)
+            self.state.last_paste_at = time.time()
+            print(f"[daemon] paste {paste_status}", flush=True)
+            if paste_status == "pasted":
+                sounds.play("paste")
+                self._flow.done(run=run) or self._stale(run)
+                self._watch_paste(final, target)
             else:
-                self._stop_paste_watch()
-                # The look for the text in the field after Cmd+V runs on a
-                # side thread: the done cue and the next take don't wait it.
-                kw = {"confirm_in_background": True}
-                if pre is not None and pre.before_known:
-                    kw["before"] = pre.before
-                paste_status = paste(final, target=target, **kw)
-                self.state.last_paste_at = time.time()
-                print(f"[daemon] paste {paste_status}", flush=True)
-                if paste_status == "pasted":
-                    sounds.play("paste")
-                    self._flow.done(run=run) or self._stale(run)
-                    self._watch_paste(final, target)
-                else:
-                    # It could not have landed: never lose the text — it's
-                    # on the clipboard and in the card (spec §8).
-                    self._flow.show_card(final, run=run, reason=NOT_PASTED) \
-                        or self._stale(run)
+                # It could not have landed: never lose the text — it's
+                # on the clipboard and in the card (spec §8).
+                self._flow.show_card(final, run=run, reason=NOT_PASTED) \
+                    or self._stale(run)
             t3 = time.monotonic()
             timings["paste"] = t3 - t2
             timings["total"] = t3 - start
@@ -2434,8 +2608,14 @@ class Daemon:
                 )
         except Exception as e:
             log_exception("daemon.pipeline", "pipeline crashed", e)
+            if take["paste_status"] is None:     # after the paste the text has landed
+                take.update(outcome=events.FAILED, error=e)
             self._flow.done(run=run) or self._stale(run)
         finally:
+            self._take_event(take["outcome"], ctx, audio, error=take["error"],
+                             tone=take["tone"], stt_path=take["stt_path"], timings=timings,
+                             cleanup_provider=take["cleanup_provider"],
+                             paste_status=take["paste_status"], words=take["words"])
             self._busy_since = None
             self._busy.release()
             self.state.recording = RecordingState.IDLE
@@ -2757,7 +2937,20 @@ class Daemon:
                 self._tray.stop()
 
 
+def _note_daemon_start() -> None:
+    """events.jsonl daemon_start, and one plain line in openflow.log, on how
+    the previous run ended (clean quit, unclean, or killed / relaunched by
+    a supervisor and why: events.previous_exit). Never fatal."""
+    try:
+        prev = events.daemon_started()
+        print(f"[daemon] previous run ended: {events.describe_exit(prev)}", flush=True)
+    except Exception as e:
+        print(f"[daemon] could not tell how the previous run ended: {e}", flush=True)
+
+
 def main() -> None:
     _install_file_logger()
+    _note_daemon_start()
     _maybe_run_onboarding_blocking()
     Daemon().run()
+    events.mark_clean_exit("run ended")   # Ctrl-C / headless stop; a crash skips this

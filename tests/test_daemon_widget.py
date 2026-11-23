@@ -146,8 +146,17 @@ def work(d, run, ctx=None):
 
 # -- A: a live recording owns the widget --------------------------------------
 
+def not_pasted(monkeypatch, env):
+    """Cmd+V could not be sent (no Accessibility / app lost the front): the
+    take goes to the card, its text on the clipboard."""
+    def paste(text, target=None, **kw):
+        env["calls"].append(("clipboard", text))
+        return "clipboard"
+    monkeypatch.setattr(dm, "paste", paste)
+
+
 def test_stale_card_result_sets_clipboard_but_leaves_recording_widget(env, monkeypatch):
-    monkeypatch.setattr(dm, "focused_editable", lambda target=None: False)
+    not_pasted(monkeypatch, env)
     d = make_daemon()
     run = d._flow.processing()
     d.recorder.is_recording = True          # user started a new dictation
@@ -182,7 +191,7 @@ def test_fresh_results_still_drive_the_widget(env, monkeypatch):
     work(d, d._flow.processing())
     assert d._flow.state == IDLE
 
-    monkeypatch.setattr(dm, "focused_editable", lambda target=None: False)
+    not_pasted(monkeypatch, env)
     work(d, d._flow.processing())
     assert d._flow.state == CARD and d._flow.text == "hello world"
 
@@ -194,8 +203,8 @@ def test_fresh_results_still_drive_the_widget(env, monkeypatch):
 # -- Review fix 1: an older result never wipes a newer Undo window ---------
 
 def test_older_pipeline_result_keeps_newer_undo_window(env, monkeypatch):
-    for editable in (None, False):           # paste path and card path
-        monkeypatch.setattr(dm, "focused_editable", lambda target=None, e=editable: e)
+    for status in ("pasted", "clipboard"):   # paste path and card path
+        monkeypatch.setattr(dm, "paste", lambda text, target=None, s=status, **kw: s)
         d = make_daemon()
         run1 = d._flow.processing()          # dictation 1 in flight
         d.recorder.is_recording = True       # dictation 2 recorded...
@@ -205,7 +214,7 @@ def test_older_pipeline_result_keeps_newer_undo_window(env, monkeypatch):
         work(d, run1)                        # dictation 1 finishes
         assert d._flow.state == CANCELLED
         d._flow.handle_action({"action": "undo"})
-        assert d._flow.state == (IDLE if editable is None else CARD)  # undo ran dictation 2
+        assert d._flow.state == (IDLE if status == "pasted" else CARD)  # undo ran dictation 2
 
 
 # -- Review fix 2: Undo/Retry while another pipeline is busy ---------------

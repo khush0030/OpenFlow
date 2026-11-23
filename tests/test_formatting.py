@@ -214,6 +214,13 @@ def test_break_paragraphs_keeps_existing_line_breaks():
     ("Use e.g. the plan, etc. and more.", "Use e.g. the plan, etc. and more."),
     ("Ask Dr. smith.", "Ask Dr. smith."),
     ("Fine. Then go.", "Fine. Then go."),
+    # After a conjunction the stop is a seam even before a capital.
+    ("came to mind if. You are still", "came to mind if you are still"),
+    ("inputting and. And he has", "inputting and he has"),
+    ("too because. Sahaj said", "too because Sahaj said"),
+    # After an article it is a restart, kept as heard; a grade keeps its stop.
+    ("make a. So a 3D case", "make a. So a 3D case"),
+    ("got an A. The rest", "got an A. The rest"),
 ])
 def test_repair_seams(raw, out):
     assert f.repair_seams(raw) == out
@@ -250,3 +257,25 @@ def test_dropped_words():
     assert f.dropped_words("how does that work", "How that works.") == 1
     assert f.dropped_words("I can give, I can give you", "I can give you") == 3
     assert f.dropped_words("fine as is", "Fine as is.") == 0
+
+
+@pytest.mark.parametrize("text, stumble", [
+    ("The it is very slow.", True),
+    ("what's it looking like right right now", True),
+    ("Can you host it on their own link?", False),
+    ("Yes, do it.", False),
+])
+def test_has_stumble(text, stumble):
+    assert f.has_stumble(text) is stumble
+
+
+@pytest.mark.parametrize("text, open_", [
+    ("It works.", False),
+    ("Is it done?", False),
+    ("came to mind if.", True),
+    ("make a.", True),
+    ("and so on", True),
+    ("", True),
+])
+def test_ends_open(text, open_):
+    assert f.ends_open(text) is open_

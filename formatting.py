@@ -313,6 +313,34 @@ _MID_STOP = re.compile(r"(?<![.\w])([A-Za-z][A-Za-z'’]+)\. (?=[a-z])")
 _STOP_REPEAT = re.compile(r"\b([A-Za-z][A-Za-z'’]*)\. (\1)\b", re.IGNORECASE)
 
 
+# Words no sentence ends on. After a conjunction a full stop is a seam even
+# when the next utterance came back capitalised ("came to mind if. You
+# are", 2026-10); after an article it is as often a restart ("make a. So a
+# 3D printed case"), which stays as heard.
+_OPEN_CONJUNCTIONS = frozenset(
+    "and but or nor if because whether although unless than".split())
+OPEN_ENDS = _OPEN_CONJUNCTIONS | frozenset("a an the my your our their its whose".split())
+_OPEN_STOP = re.compile(r"\b([a-z]+)\. ([A-Z][a-z'’]*)\b")
+# Capitalised words the seam rule may lower: common words, never a name.
+_COMMON_STARTS = frozenset("""
+a an the this that these those there here it you we they he she one some any
+all no not is are was were do does did can could will would should have has
+had am be and but or so then also just like really maybe still even what how
+why when where who which if because as for to in on at with of from about my
+your our their his her me us them yeah yes ok okay actually basically very
+more most get go make need want know think let please
+""".split())
+
+
+def ends_open(text: str) -> bool:
+    """True when `text` stops mid-sentence: no closing . ? ! or a closing
+    stop after a word no sentence ends on ("...came to mind if.")."""
+    text = (text or "").rstrip()
+    if not text or text[-1] not in ".?!":
+        return True
+    return text[-1] == "." and text.split()[-1].rstrip(".").lower() in OPEN_ENDS
+
+
 def repair_seams(text: str) -> str:
     """Undo speech recognition's mid-sentence full stops and words doubled
     across them. Keeps every word that was actually said."""
@@ -327,7 +355,28 @@ def repair_seams(text: str) -> str:
         if m.group(1).lower() in _ABBREV:
             return m.group(0)
         return m.group(1) + " "
-    return _MID_STOP.sub(stop, text)
+    text = _MID_STOP.sub(stop, text)
+
+    def open_stop(m: re.Match) -> str:
+        if m.group(1) not in _OPEN_CONJUNCTIONS:
+            return m.group(0)
+        nxt = m.group(2)
+        if nxt.lower() == m.group(1):          # "and. And he" -> "and he"
+            return m.group(1)
+        if nxt.lower() in _COMMON_STARTS:
+            nxt = nxt.lower()
+        return f"{m.group(1)} {nxt}"
+    return _OPEN_STOP.sub(open_stop, text)
+
+
+# A stumble the grammar pass is needed for even in a short take: a word said
+# twice ("right right") or an article that runs into a pronoun ("The it is").
+_DOUBLED = re.compile(r"\b([A-Za-z']+)[,.]? \1\b", re.IGNORECASE)
+_RESTART = re.compile(r"\b(?:the|a|an) (?:i|it|we|you|they|he|she)\b", re.IGNORECASE)
+
+
+def has_stumble(text: str) -> bool:
+    return bool(_DOUBLED.search(text or "") or _RESTART.search(text or ""))
 
 
 # Hesitation sounds only: never "like", "so", "basically" (those can carry

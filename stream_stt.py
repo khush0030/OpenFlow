@@ -158,6 +158,7 @@ class StreamingSession:
         sample_rate: int = 16000,
         silence_threshold: float | None = None,
         on_partial: Callable[[str], None] | None = None,
+        on_final: Callable[[list[str]], None] | None = None,
         keyterms: tuple[str, ...] | list[str] = (),
         connect: Callable[[str, dict[str, str], float], Any] | None = None,
         url: str = REALTIME_URL,
@@ -166,6 +167,8 @@ class StreamingSession:
         self.mode = mode
         self.sample_rate = sample_rate
         self.on_partial = on_partial
+        # Called on the receive thread with every final so far, in order.
+        self.on_final = on_final
         self.keyterms = tuple(keyterms or ())
         self._api_key = api_key
         self._model = model
@@ -251,10 +254,14 @@ class StreamingSession:
             raise StreamError(f"no final transcript {timeout:.1f}s after key-up")
         if self._error is not None:
             raise self._error
-        text = join_finals(t for _, t in sorted(self._finals.items()))
+        text = join_finals(self.finals())
         return STTResult(transcript=text, language_code=self._language,
                          language_probability=self._language_prob,
                          request_id=self._request_id)
+
+    def finals(self) -> list[str]:
+        """The utterances finalised so far, in order (join_finals joins them)."""
+        return [t for _, t in sorted(dict(self._finals).items())]
 
     def abort(self) -> None:
         """Drop the take (cancel, silent take, fallback). Never raises."""
@@ -373,6 +380,11 @@ class StreamingSession:
                     except (TypeError, ValueError):
                         idx = len(self._finals)
                     self._finals[idx] = str(msg.get("text") or "").strip()
+                    if self.on_final is not None:
+                        try:
+                            self.on_final(self.finals())
+                        except Exception:
+                            pass
                     if msg.get("language"):
                         self._language = msg.get("language")
                         try:

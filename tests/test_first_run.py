@@ -234,7 +234,7 @@ def test_keychain_failure_is_reported(win, env, monkeypatch):
     step.field.setText("sk_live_abc")
     win.next_btn.click()
     assert win.index == 2
-    assert "Keychain" in step.status.text()
+    assert "couldn't be saved" in step.status.text()
 
 
 def test_existing_key_is_prefilled(env):

@@ -104,6 +104,10 @@ def is_reasoning_model(model: str) -> bool:
     return str(model).lower().startswith(REASONING_MODEL_PREFIXES)
 
 
+# Hybrid models on Groq (qwen3) think only when asked; say so explicitly.
+NO_THINK_MODEL_PREFIXES = ("qwen/qwen3",)
+
+
 class OpenAICompatChat:
     """Any OpenAI-style /chat/completions endpoint (Groq)."""
 
@@ -114,6 +118,10 @@ class OpenAICompatChat:
         self.model = model
         self._api_key = api_key
         self.timeout = timeout
+
+    def with_model(self, model: str) -> "OpenAICompatChat":
+        """The same endpoint and key, another model."""
+        return OpenAICompatChat(self.name, self.url, model, self._api_key, self.timeout)
 
     def complete(self, system: str, user: str, *, max_tokens: int) -> str:
         reasoning = is_reasoning_model(self.model)
@@ -129,6 +137,8 @@ class OpenAICompatChat:
         if reasoning:
             payload.update(max_tokens=max_tokens + REASONING_HEADROOM_TOKENS,
                            reasoning_effort="low", include_reasoning=False)
+        elif str(self.model).lower().startswith(NO_THINK_MODEL_PREFIXES):
+            payload["reasoning_effort"] = "none"
         body = _post_json(
             self.name, self.url,
             {"Authorization": f"Bearer {self._api_key}",
@@ -235,6 +245,22 @@ def make_cleanup_provider(cfg: dict[str, Any], *, find_key=find_api_key) -> Chat
     return sarvam
 
 
+def make_verbatim_provider(cfg: dict[str, Any], primary: ChatProvider, *,
+                           find_key=find_api_key) -> ChatProvider | None:
+    """Verbatim's own Groq model ([cleanup] groq_verbatim_model) on
+    `primary`'s key (make_cleanup_provider), in the failover chain with
+    `primary` tried first after it; None when cleanup isn't on Groq or no
+    such model is set (Verbatim then uses the cleanup provider)."""
+    from config import DEFAULTS
+    c = {**DEFAULTS["cleanup"], **(cfg.get("cleanup") or {})}
+    model = str(c.get("groq_verbatim_model") or "").strip()
+    if (not model or not isinstance(primary, OpenAICompatChat) or primary.name != "groq"
+            or model == primary.model):
+        return None
+    return FailoverChat(primary.with_model(model), cfg, find_key=find_key,
+                        fallbacks=[primary])
+
+
 # -- Failover (spec 2026-10-02-provider-failover) -------------------------------
 
 # Seconds a provider gets before the next one is tried: base + per 1000
@@ -321,8 +347,10 @@ class FailoverChat:
     traces = True     # notes the answering provider itself (trace_note)
 
     def __init__(self, primary: ChatProvider, cfg: dict[str, Any] | None = None, *,
-                 find_key=find_api_key, budget=budget_s, call=_deadline_call) -> None:
+                 find_key=find_api_key, budget=budget_s, call=_deadline_call,
+                 fallbacks: list[ChatProvider] = ()) -> None:
         self.primary = primary
+        self._fallbacks = list(fallbacks)   # tried before the other providers
         self._cfg = cfg if cfg is not None else {}
         self._find_key = find_key
         self._budget = budget
@@ -344,6 +372,7 @@ class FailoverChat:
         yield self.primary
         if not failover_enabled(self._cfg):
             return
+        yield from self._fallbacks
         try:
             yield from fallback_providers(self._cfg, self.primary.name,
                                           find_key=self._find_key)

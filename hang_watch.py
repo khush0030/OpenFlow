@@ -11,18 +11,25 @@ This makes the next one diagnosable:
     errors.log on demand, even with the GIL held; a fatal signal
     (SIGSEGV/SIGABRT) dumps them too.
 
+Each stall (and its recovery) is also a `hang` event in events.jsonl, for
+the hub's Health page. errors.log is size-capped (openflow_logger.cap_file):
+the faulthandler's fd is re-pointed at the fresh file after a rotation.
+
 Never raises into the daemon; costs one wake-up a second.
 """
 from __future__ import annotations
 
 import faulthandler
+import os
 import signal
+import subprocess
 import sys
 import threading
 import time
 import traceback
 from typing import Callable, Optional
 
+import events
 import openflow_logger
 from openflow_logger import get_logger
 
@@ -44,15 +51,46 @@ def install_faulthandler() -> bool:
     try:
         path = openflow_logger._ERROR_LOG
         path.parent.mkdir(parents=True, exist_ok=True)
+        openflow_logger.cap_file(path)
         _fault_file = open(path, "a", buffering=1, encoding="utf-8")
-        if not faulthandler.is_enabled():
-            faulthandler.enable(file=_fault_file, all_threads=True)
-        if hasattr(signal, "SIGUSR1"):
-            faulthandler.register(signal.SIGUSR1, file=_fault_file, all_threads=True,
-                                  chain=False)
+        _point_faulthandler(_fault_file, enable=not faulthandler.is_enabled())
         return True
     except Exception as e:
         print(f"[watchdog] faulthandler not installed: {e}", flush=True)
+        return False
+
+
+def _point_faulthandler(f, enable: bool = True) -> None:
+    if enable:
+        faulthandler.enable(file=f, all_threads=True)
+    if hasattr(signal, "SIGUSR1"):
+        faulthandler.register(signal.SIGUSR1, file=f, all_threads=True, chain=False)
+
+
+def refresh_faulthandler() -> bool:
+    """errors.log was rotated (its path now names another file): point the
+    faulthandler at the current one, so dumps don't grow the backup
+    forever. True if it re-pointed. Never raises."""
+    global _fault_file
+    old = _fault_file
+    if old is None:
+        return False
+    try:
+        path = openflow_logger._ERROR_LOG
+        try:
+            if os.stat(path).st_ino == os.fstat(old.fileno()).st_ino:
+                return False
+        except FileNotFoundError:
+            pass
+        new = open(path, "a", buffering=1, encoding="utf-8")
+        _point_faulthandler(new, enable=faulthandler.is_enabled())
+        _fault_file = new
+        try:
+            old.close()
+        except OSError:
+            pass
+        return True
+    except Exception:
         return False
 
 
@@ -69,6 +107,23 @@ def thread_stacks() -> str:
     return "\n".join(out)
 
 
+def sample_native(seconds: int = 3) -> Optional[str]:
+    """Start `/usr/bin/sample` on this process in the background: a stall
+    with no Python frame on the stuck thread (the main loop, Nov 12-15
+    2026: just `runEventLoop`) sits in native AppKit / CoreAudio code, and
+    only a native sample shows where. Returns the report path, or None."""
+    try:
+        path = openflow_logger._ERROR_LOG.parent / (
+            f"hang-sample-{time.strftime('%Y%m%d-%H%M%S')}.txt")
+        subprocess.Popen(["/usr/bin/sample", str(os.getpid()), str(seconds),
+                          "-mayDie", "-file", str(path)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        return str(path)
+    except Exception:
+        return None
+
+
 class Probe:
     """`stalled_for()` -> seconds it has been stuck, or None when healthy."""
 
@@ -78,6 +133,8 @@ class Probe:
         self.stalled_for = stalled_for
         self.limit_s = limit_s
         self.dumped = False
+        self.worst = 0.0        # longest stall seen while dumped (for the event)
+        self.native = False     # also take a native sample when it stalls
 
 
 class MainLoopProbe(Probe):
@@ -88,6 +145,7 @@ class MainLoopProbe(Probe):
                  clock: Callable[[], float] = time.monotonic,
                  limit_s: float = STALL_S) -> None:
         super().__init__("main loop (hotkeys / NSApp)", self._stalled, limit_s)
+        self.native = True
         self._post = post
         self._clock = clock
         self._sent_at: Optional[float] = None
@@ -108,10 +166,12 @@ class MainLoopProbe(Probe):
 
 class Watchdog:
     def __init__(self, probes: list[Probe], check_s: float = CHECK_S,
-                 dump: Optional[Callable[[str], None]] = None) -> None:
+                 dump: Optional[Callable[[str], None]] = None,
+                 sampler: Optional[Callable[[], Optional[str]]] = sample_native) -> None:
         self.probes = list(probes)
         self.check_s = check_s
         self._dump = dump or (lambda text: _log.error(text))
+        self._sampler = sampler
         self._stop = threading.Event()
 
     def add(self, probe: Probe) -> None:
@@ -131,14 +191,25 @@ class Watchdog:
             except Exception:
                 continue
             if stuck is not None and stuck >= p.limit_s:
+                p.worst = max(p.worst, stuck) if p.dumped else stuck
                 if not p.dumped:
                     p.dumped = True
+                    events.emit(events.HANG, probe=p.name, seconds=round(stuck, 1),
+                                phase="stuck")
+                    if p.native and self._sampler is not None:
+                        where = self._sampler()
+                        if where:
+                            print(f"[watchdog] native sample of the stall -> {where}",
+                                  flush=True)
                     self._dump(f"HANG: {p.name} stuck {stuck:.1f}s — all thread stacks:\n"
                                + thread_stacks())
                     print(f"[watchdog] {p.name} stuck {stuck:.1f}s; stacks in errors.log",
                           flush=True)
+                    refresh_faulthandler()   # the dump may have rotated errors.log
             elif p.dumped and stuck is None:
                 p.dumped = False
+                events.emit(events.HANG, probe=p.name, seconds=round(p.worst, 1),
+                            phase="recovered")
                 print(f"[watchdog] {p.name} recovered", flush=True)
 
     def _run(self) -> None:

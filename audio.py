@@ -40,6 +40,12 @@ def _rescan_devices() -> None:
 TAIL_WAIT_S = 0.25
 # start() waits at most this long for the previous take's stream to close.
 CLOSE_WAIT_S = 2.0
+# start() gives up on a mic open after this long (MicBusy). A normal open is
+# 0.1-0.3 s; when an output device fails to start (the Dell HDMI, 2026-10-11)
+# CoreAudio serializes every call behind it and an open can sit 8 s+, which
+# froze the hotkey thread with the widget stuck on "recording". The open
+# keeps running in the background and its stream is closed when it lands.
+MIC_OPEN_TIMEOUT_S = 4.0
 # A cancelled take whose stream lingers (cancel(linger_s=...)) keeps at most
 # its newest ~1 s of blocks, so a restart can start the new take at its
 # key-down even when the handler ran late.
@@ -53,6 +59,11 @@ LEVEL_WINDOW_S = 0.064
 def _blocks_for(seconds: float, blocksize: int, sample_rate: int) -> int:
     return max(1, int(round(seconds * sample_rate / max(1, blocksize))))
 _PARKED = "parked"          # take marker of a lingering stream's callbacks
+
+
+class MicBusy(RuntimeError):
+    """The mic didn't open within MIC_OPEN_TIMEOUT_S (CoreAudio stalled), or
+    an earlier open that timed out is still waiting. Not a dead / muted mic."""
 
 
 class Recorder:
@@ -130,6 +141,48 @@ class Recorder:
         """Latest RMS level in [0, 1]. Zero when not recording."""
         return self._rms if self._recording else 0.0
 
+    def _open_bounded(self, device, callback) -> sd.InputStream:
+        """_open on a worker thread, waiting at most MIC_OPEN_TIMEOUT_S.
+        On a timeout the open is abandoned: when it finally returns, its
+        stream is closed at once, and until then start() fails fast with
+        MicBusy instead of queueing another open behind CoreAudio."""
+        late = getattr(self, "_late_open", None)
+        if late is not None and late.is_alive():
+            raise MicBusy("still waiting for macOS audio to open the last mic")
+        box: dict = {}
+        done = threading.Event()
+        gate = threading.Lock()
+
+        def work() -> None:
+            try:
+                stream = self._open(device, callback)
+            except BaseException as e:      # handed to the caller below
+                box["error"] = e
+                done.set()
+                return
+            with gate:
+                abandoned = box.get("abandoned", False)
+                if not abandoned:
+                    box["stream"] = stream
+            done.set()
+            if abandoned:
+                print("[audio] a timed-out mic open finished; closing it", flush=True)
+                self._close_stream(stream)
+
+        t = threading.Thread(target=work, name="mic-open", daemon=True)
+        t.start()
+        if not done.wait(MIC_OPEN_TIMEOUT_S):
+            with gate:
+                if "stream" not in box and "error" not in box:
+                    box["abandoned"] = True
+            if box.get("abandoned"):
+                self._late_open = t
+                raise MicBusy(f"mic didn't open within {MIC_OPEN_TIMEOUT_S:.0f}s "
+                              "(macOS audio busy: an output device failing to start?)")
+        if "error" in box:
+            raise box["error"]
+        return box["stream"]
+
     def _open(self, device, callback=None) -> sd.InputStream:
         stream = sd.InputStream(
             samplerate=self.cfg.sample_rate,
@@ -200,18 +253,28 @@ class Recorder:
                 self._callback(indata, frames, time, status, take=_cell[0])
 
             try:
-                stream = self._open(device, callback)
-            except Exception as first:
-                print(f"[audio] mic failed to open ({first}); rescanning devices", flush=True)
-                _rescan_devices()
                 try:
-                    stream = self._open(device, callback)
-                except Exception:
-                    if device is None:
-                        raise
-                    print(f"[audio] mic {device!r} unavailable; using the system default",
+                    stream = self._open_bounded(device, callback)
+                except MicBusy:
+                    raise       # CoreAudio is stuck: a rescan would only queue behind it
+                except Exception as first:
+                    print(f"[audio] mic failed to open ({first}); rescanning devices",
                           flush=True)
-                    stream = self._open(None, callback)
+                    _rescan_devices()
+                    try:
+                        stream = self._open_bounded(device, callback)
+                    except MicBusy:
+                        raise
+                    except Exception:
+                        if device is None:
+                            raise
+                        print(f"[audio] mic {device!r} unavailable; using the system default",
+                              flush=True)
+                        stream = self._open_bounded(None, callback)
+            except BaseException:
+                with self._cb_lock:
+                    self._take += 1   # a late stream's callbacks belong to no take
+                raise
             self._stream = stream
             self._cell = cell
             self._recording = True

@@ -199,13 +199,15 @@ def display_for_window(displays: list[Display], window: Rect) -> Display | None:
 def pick_display(displays: list[Display], window: Rect | None = None,
                  cursor: tuple[float, float] | None = None,
                  current_id: str | None = None) -> Display | None:
-    """The focused window's display; else the mouse's; else the current one;
-    else the primary (else the first)."""
+    """The mouse's display (where you're looking, user decision 2026-11-16:
+    following the focused window put the widget on the other screen whenever
+    focus and gaze were split); else the focused window's; else the current
+    one; else the primary (else the first)."""
     if not displays:
         return None
-    if window is not None and (d := display_for_window(displays, window)):
-        return d
     if cursor is not None and (d := display_at(displays, *cursor)):
+        return d
+    if window is not None and (d := display_for_window(displays, window)):
         return d
     for d in displays:
         if d.id == current_id:

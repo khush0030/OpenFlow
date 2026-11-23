@@ -148,6 +148,16 @@ class Dictionary:
             if all(tokens[k].lower() in GRAMMAR_WORDS for k in covered_word_idxs):
                 return None
             match = process.extractOne(phrase.lower(), same_size, scorer=fuzz.ratio)
+            pair = [tokens[k].lower() for k in covered_word_idxs]
+            if (not (match and match[1] >= threshold) and len(pair) == 2
+                    and all(len(w) > 1 and w not in GRAMMAR_WORDS for w in pair)
+                    and not any(process.extractOne(w, by_size.get(1, []), scorer=fuzz.ratio,
+                                                   score_cutoff=threshold) for w in pair)):
+                # A one-word name heard as two ("Alta Flock" for Oltaflock):
+                # the pair run together, against one-word entries. Never with
+                # an everyday word ("shop if" is not Shopify) or a word that
+                # is a name already ("Supabase CLI" keeps its CLI).
+                match = process.extractOne("".join(pair), by_size.get(1, []), scorer=fuzz.ratio)
             if match and match[1] >= threshold:
                 canonical = choices[match[0]]
                 first = covered_word_idxs[0]

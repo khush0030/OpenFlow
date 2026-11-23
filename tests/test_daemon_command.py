@@ -192,15 +192,24 @@ def test_command_with_no_context_still_writes(env):
     assert ("paste", "Chai, steam rising") in env["calls"]
 
 
-def test_command_with_no_text_box_focused_shows_the_card(env, monkeypatch):
+def test_command_pastes_even_when_ax_sees_no_text_box(env, monkeypatch):
+    # AX misreads native text boxes (ChatGPT desktop): Cmd+V anyway.
     d = make_daemon()
     d.ai = FakeAI()
     monkeypatch.setattr(dm, "focused_editable", lambda target=None: False)
     run = d._flow.processing()
     work(d, run, dm.RunContext(target=SLACK, edit_mode=True, command=ready()))
-    assert not any(c[0] == "paste" for c in env["calls"])
-    assert ("clipboard", " Yes! Can we push it to Friday?") in env["calls"]
-    assert d._flow.state == CARD
+    assert ("paste", " Yes! Can we push it to Friday?") in env["calls"]
+    assert d._flow.state != CARD
+
+
+def test_command_shows_the_card_when_cmd_v_could_not_be_sent(env, monkeypatch):
+    d = make_daemon()
+    d.ai = FakeAI()
+    monkeypatch.setattr(dm, "paste", lambda text, target=None, **kw: "clipboard")
+    run = d._flow.processing()
+    work(d, run, dm.RunContext(target=SLACK, edit_mode=True, command=ready()))
+    assert d._flow.state == CARD and d._flow.text == " Yes! Can we push it to Friday?"
 
 
 def test_command_llm_failure_keeps_the_take_for_retry(env):

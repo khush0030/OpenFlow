@@ -251,3 +251,57 @@ def test_cleanup_and_edit_use_the_provider_indic_stays_on_sarvam():
 def test_default_provider_is_sarvam():
     ai = AIProcessor(AIConfig())
     assert ai.provider is ai.sarvam
+
+
+# -- Verbatim's own model -------------------------------------------------------
+
+def verbatim(cfg, **found):
+    find = keys(**found)
+    return llm.make_verbatim_provider(cfg, llm.make_cleanup_provider(cfg, find_key=find),
+                                      find_key=find)
+
+
+def test_verbatim_gets_its_own_groq_model_with_cleanups_as_first_fallback():
+    p = verbatim({}, OPENFLOW_GROQ_API_KEY="g")
+    assert (p.name, p.model, p.primary._api_key) == ("groq", "qwen/qwen3.8-27b", "g")
+    chain = list(p._chain())
+    assert [(c.name, c.model) for c in chain[:2]] == [
+        ("groq", "qwen/qwen3.8-27b"), ("groq", "openai/gpt-oss-120b")]
+
+
+@pytest.mark.parametrize("cfg, found", [
+    ({}, {}),                                                         # Sarvam cleanup
+    ({}, {"OPENFLOW_ANTHROPIC_API_KEY": "a"}),                        # not on Groq
+    ({"cleanup": {"groq_verbatim_model": ""}}, {"OPENFLOW_GROQ_API_KEY": "g"}),
+    ({"cleanup": {"groq_verbatim_model": "openai/gpt-oss-120b"}}, {"OPENFLOW_GROQ_API_KEY": "g"}),
+])
+def test_no_verbatim_model_means_cleanups_provider(cfg, found):
+    assert verbatim(cfg, **found) is None
+
+
+def test_qwen3_is_asked_not_to_think(http):
+    http["handler"] = lambda r: httpx.Response(
+        200, json={"choices": [{"message": {"content": "Okay."}, "finish_reason": "stop"}]})
+    p = llm.OpenAICompatChat("groq", "https://api.groq.com/openai/v1/chat/completions",
+                             "qwen/qwen3.8-27b", "g")
+    assert p.complete("SYS", "ok", max_tokens=64) == "Okay."
+    body = json.loads(http["requests"][0].content)
+    assert body["reasoning_effort"] == "none" and body["max_tokens"] == 64
+    assert "include_reasoning" not in body
+
+
+def test_verbatim_calls_go_to_the_verbatim_provider():
+    class P:
+        def __init__(self, name):
+            self.name, self.got = name, []
+
+        def complete(self, system, user, *, max_tokens):
+            self.got.append(user)
+            return user
+    ai = AIProcessor(AIConfig(), provider=P("main"))
+    ai.verbatim_provider = P("verbatim")
+    ai.cleanup("a", mode="verbatim_grammar")
+    ai.format_only("b", [])
+    ai.paragraph_starts("c")
+    ai.cleanup("d", mode="smart")
+    assert ai.verbatim_provider.got == ["a", "b", "c"] and ai.provider.got == ["d"]

@@ -279,14 +279,9 @@ def test_key_status_says_where_the_key_comes_from(make_page, keychain, env_files
 
     monkeypatch.delenv("SARVAM_API_KEY")
     env_files.unlink()
-    keychain["key"] = "sk-kc"
+    keychain["key"] = "sk-kc"   # the Keychain is opt-in now: never reported
     page.shown()
-    assert page.key_status.text() == "Using the key saved in your Keychain."
-    monkeypatch.setenv("SARVAM_API_KEY", "sk-kc")    # find_api_key caches it in env
-    page.shown()
-    assert "Keychain" in page.key_status.text()
-    assert "sk-kc" not in page.key_status.text()
-    monkeypatch.delenv("SARVAM_API_KEY")
+    assert page.key_status.text() == settings_mod.NO_KEY
 
 
 # ── layout ──────────────────────────────────────────────────────────────

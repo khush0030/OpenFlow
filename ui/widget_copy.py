@@ -5,6 +5,8 @@ DICTATE = "Dictate"
 HANDS_FREE = "Hands-free"
 CANT_HEAR = "Can't hear you"
 MIC_SETTINGS = "Mic settings"
+# macOS audio stalled (often a monitor's HDMI audio failing to start).
+MIC_BUSY = "Mic busy · try again"
 CANCELLED = "Transcript cancelled"
 UNDO = "Undo"
 ERROR = "Couldn't transcribe"

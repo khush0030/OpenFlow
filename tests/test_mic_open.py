@@ -156,7 +156,7 @@ def test_mic_opens_before_target_stream_and_screen_reads(env, monkeypatch):
             pass
 
     class Transcriber:
-        def begin_stream(self, opts, on_partial=None):
+        def begin_stream(self, opts, on_partial=None, on_final=None):
             order.append("stream")
             return Stream()
 
@@ -274,3 +274,84 @@ def test_hold_release_leaves_no_stream_open(keyed):
     feed(d._hold, up(now))
     _closer_done(d.recorder)
     assert open_streams() == [] and not d.recorder.lingering
+
+
+# -- a stalled CoreAudio open (2026-11-16: 8 s+ opens froze the hotkey thread) --
+
+class StallingStream(FakeStream):
+    release = threading.Event()
+
+    def start(self):
+        StallingStream.release.wait(5)
+        self.started = True
+
+
+@pytest.fixture
+def stalling(monkeypatch):
+    FakeStream.instances = []
+    StallingStream.release = threading.Event()
+    monkeypatch.setattr(audio.sd, "InputStream", StallingStream)
+    monkeypatch.setattr(audio, "print", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(audio, "MIC_OPEN_TIMEOUT_S", 0.1)
+    rescans: list[int] = []
+    monkeypatch.setattr(audio, "_rescan_devices", lambda: rescans.append(1))
+    r = audio.Recorder()
+    r.rescans = rescans
+    yield r
+    StallingStream.release.set()
+
+
+def test_a_stalled_open_gives_up_with_mic_busy(stalling):
+    t0 = time.monotonic()
+    with pytest.raises(audio.MicBusy):
+        stalling.start()
+    assert time.monotonic() - t0 < 1.0
+    assert not stalling.is_recording
+    assert stalling.rescans == []          # a rescan would queue behind CoreAudio
+
+
+def test_the_late_stream_is_closed_when_it_lands(stalling):
+    with pytest.raises(audio.MicBusy):
+        stalling.start()
+    late = FakeStream.instances[0]
+    StallingStream.release.set()
+    assert late.closed.wait(2)
+    late.block(0.5)                         # its callbacks feed no take
+    assert stalling._q.empty()
+
+
+def test_a_second_start_fails_fast_while_the_late_open_waits(stalling):
+    with pytest.raises(audio.MicBusy):
+        stalling.start()
+    t0 = time.monotonic()
+    with pytest.raises(audio.MicBusy):
+        stalling.start()
+    assert time.monotonic() - t0 < 0.05
+    assert len(FakeStream.instances) == 1   # no second open queued
+
+
+def test_after_the_late_open_lands_the_mic_opens_again(stalling, monkeypatch):
+    with pytest.raises(audio.MicBusy):
+        stalling.start()
+    StallingStream.release.set()
+    stalling._late_open.join(2)
+    monkeypatch.setattr(audio.sd, "InputStream", FakeStream)
+    stalling.start()
+    assert stalling.is_recording
+
+
+def test_daemon_shows_mic_busy_not_cant_hear_you(env, monkeypatch):
+    from flow_state import ERROR, MIC_BUSY
+    d = make_daemon()
+
+    class Rec:
+        is_recording = False
+        current_rms = 0.0
+        lingering = False
+
+        def start(self):
+            raise audio.MicBusy("stalled")
+
+    d.recorder = Rec()
+    assert d._open_mic_for_take(time.monotonic(), time.monotonic()) is False
+    assert d._flow.state == ERROR and d._flow.reason == MIC_BUSY

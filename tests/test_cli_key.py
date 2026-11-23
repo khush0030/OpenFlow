@@ -1,4 +1,4 @@
-"""`openflow key set/clear`: fast cleanup keys go to the Keychain (faked)."""
+"""`openflow key set/clear`: fast cleanup keys go to ~/.openflow/.env (a tmp file here)."""
 from __future__ import annotations
 
 import getpass
@@ -37,22 +37,48 @@ def run(*argv):
     return args.func(args)
 
 
-def test_set_stores_under_the_provider_account(store, monkeypatch):
+def test_set_writes_the_env_file_owner_only(monkeypatch):
+    import keys
+    monkeypatch.setenv("OPENFLOW_GROQ_API_KEY", "x"); monkeypatch.delenv("OPENFLOW_GROQ_API_KEY")
     monkeypatch.setattr(getpass, "getpass", lambda prompt="": "  gsk-123 ")
     assert run("key", "set", "groq") == 0
-    assert store == {("openflow", "groq_api_key"): "gsk-123"}
+    path = keys.env_file()
+    assert path.read_text() == "OPENFLOW_GROQ_API_KEY=gsk-123\n"
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
-def test_empty_key_changes_nothing(store, monkeypatch):
+def test_set_replaces_an_old_key_and_keeps_others(monkeypatch):
+    import keys
+    monkeypatch.setenv("OPENFLOW_GROQ_API_KEY", "x"); monkeypatch.delenv("OPENFLOW_GROQ_API_KEY")
+    keys.env_file().write_text("SARVAM_API_KEY=sk\nOPENFLOW_GROQ_API_KEY=old\n")
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "new")
+    assert run("key", "set", "groq") == 0
+    assert keys.env_file().read_text() == "SARVAM_API_KEY=sk\nOPENFLOW_GROQ_API_KEY=new\n"
+
+
+def test_set_never_touches_the_keychain(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("Keychain touched")
+    monkeypatch.setenv("OPENFLOW_GROQ_API_KEY", "x"); monkeypatch.delenv("OPENFLOW_GROQ_API_KEY")
+    monkeypatch.setattr(keyring, "set_password", boom)
+    monkeypatch.setattr(keys, "save_shared", boom)
+    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "gsk")
+    assert run("key", "set", "groq") == 0
+
+
+def test_empty_key_changes_nothing(monkeypatch):
+    import keys
     monkeypatch.setattr(getpass, "getpass", lambda prompt="": "")
     assert run("key", "set", "anthropic") == 1
-    assert store == {}
+    assert not keys.env_file().exists()
 
 
-def test_clear_removes_and_tolerates_missing(store):
-    store[("openflow", "anthropic_api_key")] = "sk"
+def test_clear_removes_and_tolerates_missing(monkeypatch):
+    import keys
+    monkeypatch.setenv("OPENFLOW_ANTHROPIC_API_KEY", "x"); monkeypatch.delenv("OPENFLOW_ANTHROPIC_API_KEY")
+    keys.env_file().write_text("SARVAM_API_KEY=sk\nOPENFLOW_ANTHROPIC_API_KEY=a\n")
     assert run("key", "clear", "anthropic") == 0
-    assert store == {}
+    assert keys.env_file().read_text() == "SARVAM_API_KEY=sk\n"
     assert run("key", "clear", "anthropic") == 0
 
 
@@ -94,27 +120,6 @@ def test_save_shared_falls_back_to_keyring(monkeypatch, store):
     assert store == {("openflow", "groq_api_key"): "gsk-2"}
 
 
-def test_set_shares_the_key_with_the_app(monkeypatch, store):
-    shared = []
-    monkeypatch.setattr(keys, "save_shared", lambda s, u, k, **kw: shared.append((s, u, k)) or True)
-    monkeypatch.setattr(getpass, "getpass", lambda prompt="": "gsk-3")
-    assert run("key", "set", "groq") == 0
-    assert shared == [("openflow", "groq_api_key", "gsk-3")]
-
-
-def test_repair_resaves_the_stored_key(monkeypatch, store):
-    shared = []
-    monkeypatch.setattr(keyring, "get_password", lambda s, u: "gsk-4")
-    monkeypatch.setattr(keys, "save_shared", lambda s, u, k, **kw: shared.append((s, u, k)) or True)
-    assert run("key", "repair", "groq") == 0
-    assert shared == [("openflow", "groq_api_key", "gsk-4")]
-
-
-def test_repair_without_a_key_says_so(monkeypatch, store):
-    monkeypatch.setattr(keyring, "get_password", lambda s, u: None)
-    assert run("key", "repair", "groq") == 1
-
-
 def test_save_shared_trusts_security_and_clears_an_old_item(monkeypatch):
     sec = Security()
     monkeypatch.setattr(keyring, "delete_password", lambda s, u: None)
@@ -139,4 +144,28 @@ def test_refused_keyring_read_falls_back_to_security(monkeypatch):
     monkeypatch.setattr(sarvam, "load_env", lambda: None)
     monkeypatch.setattr(keyring, "get_password", refused)
     monkeypatch.setattr(keys, "read_shared", lambda s, u: "gsk-7")
+    monkeypatch.setattr(sarvam, "_from_env_files", lambda env: None)
+    monkeypatch.setenv("OPENFLOW_KEYCHAIN", "1")
     assert sarvam.lookup_api_key("GROQ_API_KEY", "groq_api_key") == ("gsk-7", "keychain", None)
+
+
+def test_keychain_is_never_read_unless_opted_in(monkeypatch):
+    import sarvam
+    def boom(*a):
+        raise AssertionError("Keychain read")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr(sarvam, "load_env", lambda: None)
+    monkeypatch.setattr(sarvam, "_from_env_files", lambda env: None)
+    monkeypatch.setattr(keyring, "get_password", boom)
+    monkeypatch.setattr(keys, "read_shared", boom)
+    assert sarvam.lookup_api_key("GROQ_API_KEY", "groq_api_key") == (None, None, None)
+
+
+def test_env_file_wins_over_the_keychain(monkeypatch):
+    import sarvam
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("OPENFLOW_KEYCHAIN", "1")
+    monkeypatch.setattr(sarvam, "load_env", lambda: None)
+    monkeypatch.setattr(sarvam, "_from_env_files", lambda env: "gsk-file")
+    monkeypatch.setattr(keyring, "get_password", lambda s, u: "gsk-kc")
+    assert sarvam.lookup_api_key("GROQ_API_KEY", "groq_api_key")[:2] == ("gsk-file", ".env")

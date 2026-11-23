@@ -2,7 +2,8 @@
 
 Two rotating files under ~/.openflow/:
   - openflow.log  (DEBUG+, every message, 5 MB × 3 rotation)
-  - errors.log    (ERROR+ only, 1 MB × 5 rotation, easier to scan)
+  - errors.log    (ERROR+ only, capped at 2 MB + one .1 backup, easier to
+                   scan; hang stack dumps land here too, see hang_watch.py)
 
 Use `get_logger(__name__)` anywhere; messages also mirror to stdout/stderr
 which the LaunchAgent captures in launchd.{out,err}.log.
@@ -29,6 +30,11 @@ _ERROR_LOG = _LOG_DIR / "errors.log"
 _FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 _DATEFMT = "%Y-%m-%d %H:%M:%S"
 
+# errors.log: the daemon, widget and hub all append to it (and the
+# faulthandler's raw fd, hang_watch.py), so it is capped by size, one backup.
+ERROR_LOG_MAX_BYTES = 2 * 1024 * 1024
+ERROR_LOG_BACKUPS = 1
+
 _configured = False
 
 
@@ -42,6 +48,47 @@ class _LazyRotatingFileHandler(RotatingFileHandler):
     def _open(self):
         Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
         return super()._open()
+
+
+class _SharedRotatingFileHandler(_LazyRotatingFileHandler):
+    """A rotating handler for a file other processes write and rotate too:
+    once the path names a different file than the one we hold open (someone
+    rotated it), reopen it before the size check, instead of appending to
+    the backup forever and rotating the fresh file away."""
+
+    def shouldRollover(self, record) -> bool:  # noqa: N802 (logging API)
+        if self.stream is not None:
+            try:
+                same = os.stat(self.baseFilename).st_ino == os.fstat(self.stream.fileno()).st_ino
+            except OSError:
+                same = False
+            if not same:
+                try:
+                    self.stream.close()
+                except OSError:
+                    pass
+                self.stream = None
+        if self.stream is None:
+            self.stream = self._open()
+        return bool(super().shouldRollover(record))
+
+
+def cap_file(path: Path | str, max_bytes: int = ERROR_LOG_MAX_BYTES,
+             backups: int = ERROR_LOG_BACKUPS) -> bool:
+    """Rotate `path` to .1 (… .N) if it is over max_bytes. True if it
+    rotated. Never raises."""
+    try:
+        p = Path(path)
+        if p.stat().st_size < max_bytes:
+            return False
+        for i in range(max(1, backups), 1, -1):
+            older = p.with_name(f"{p.name}.{i - 1}")
+            if older.exists():
+                os.replace(older, p.with_name(f"{p.name}.{i}"))
+        os.replace(p, p.with_name(p.name + ".1"))
+        return True
+    except OSError:
+        return False
 
 
 def _ensure_configured() -> None:
@@ -65,7 +112,8 @@ def _ensure_configured() -> None:
     root.addHandler(main_h)
 
     # Error-only handler — easy triage
-    err_h = _LazyRotatingFileHandler(_ERROR_LOG, maxBytes=1 * 1024 * 1024, backupCount=5, encoding="utf-8")
+    err_h = _SharedRotatingFileHandler(_ERROR_LOG, maxBytes=ERROR_LOG_MAX_BYTES,
+                                       backupCount=ERROR_LOG_BACKUPS, encoding="utf-8")
     err_h.setLevel(logging.ERROR)
     err_h.setFormatter(fmt)
     root.addHandler(err_h)

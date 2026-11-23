@@ -109,6 +109,7 @@ def test_cli_output_on_failures(fakes, capsys, monkeypatch):
     fakes["ax"] = False
     monkeypatch.delenv("SARVAM_API_KEY")
     fakes["keyring"] = "sk-kc"
+    monkeypatch.setenv("OPENFLOW_KEYCHAIN", "1")   # read only when opted in
     cli._cmd_doctor(None)
     out = capsys.readouterr().out
     assert "AXIsProcessTrusted: False\n" in out

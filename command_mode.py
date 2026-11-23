@@ -96,7 +96,7 @@ def gather(target: Any, *, include_screen: bool = True,
     read_field = read_field or (lambda pid: ax_field_text(pid, max_chars=MAX_FIELD_CHARS))
     read_window = read_window or screen_context.read_window_text
     secure_check = secure_check or screen_context.secure_input_on
-    ctx = CommandContext(app=str(getattr(target, "name", "") or ""))
+    ctx = CommandContext(app=str(getattr(target, "site", "") or getattr(target, "name", "") or ""))
     pid = int(getattr(target, "pid", 0) or 0)
     if pid <= 0:
         return ctx
@@ -140,7 +140,7 @@ class Pending:
         self._gatherer = gatherer
         self.on_ready = on_ready
         self._done = threading.Event()
-        self._ctx = CommandContext(app=str(getattr(target, "name", "") or ""))
+        self._ctx = CommandContext(app=str(getattr(target, "site", "") or getattr(target, "name", "") or ""))
 
     def start(self) -> "Pending":
         threading.Thread(target=self._run, name="command-context", daemon=True).start()

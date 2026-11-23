@@ -62,3 +62,14 @@ def test_everyday_words_are_never_a_name():
     d = Dictionary()
     d.add("Shopify", ["shop if i"])
     assert d.correct("So if I go there, shop if I.") == "So if I go there, Shopify."
+
+
+def test_a_one_word_name_heard_as_two_words():
+    d = Dictionary()
+    d.add("Oltaflock", ["ola flock"])
+    d.add("Supabase", ["superbase"])
+    assert d.correct("Khush from Alta Flock. I") == "Khush from Oltaflock. I"
+    # Never with an everyday word, or a word that is a name already.
+    assert d.correct("set up Supabase, Supabase CLI, Supabase ENV") == \
+        "set up Supabase, Supabase CLI, Supabase ENV"
+    assert d.correct("a lot of flock, alter flock") == "a lot of flock, alter flock"
