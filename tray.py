@@ -25,6 +25,14 @@ from ui.icons import tray_icon_is_template, tray_icon_resolved_path
 
 
 # Backwards-compat shim — daemon.py still imports Status from this module.
+# Menu bar › Models ([local] mode).
+_MODEL_LABEL = {
+    "cloud": "Cloud",
+    "fallback": "Cloud, local backup",
+    "local": "Local only (offline)",
+}
+
+
 class Status(str, Enum):
     IDLE = "idle"
     RECORDING = "recording"
@@ -91,6 +99,7 @@ class OpenFlowTray(rumps.App):
         self.state: DaemonState = daemon.state
         self._tone_items: dict[ToneMode, rumps.MenuItem] = {}
         self._lang_items: dict[LanguageMode, rumps.MenuItem] = {}
+        self._model_items: dict[str, rumps.MenuItem] = {}
         self._build_menu()
         self.state.subscribe(self._on_state_change)
         _install_reopen_handler()
@@ -132,10 +141,15 @@ class OpenFlowTray(rumps.App):
             mi.state = 1 if lang == self.state.language else 0
             self._lang_items[lang] = mi
 
+        for mode, label in _MODEL_LABEL.items():
+            self._model_items[mode] = rumps.MenuItem(label, callback=self._make_models_cb(mode))
+        self._tick_models()
+
         self.menu = [
             rumps.MenuItem("Open OpenFlow", callback=self._open_home),
             ("Tone", list(self._tone_items.values())),
             ("Language", list(self._lang_items.values())),
+            ("Models", list(self._model_items.values())),
             None,
             rumps.MenuItem("History…", callback=self._open_history),
             rumps.MenuItem("Dictionary…", callback=self._open_dictionary),
@@ -153,6 +167,21 @@ class OpenFlowTray(rumps.App):
         def _cb(_sender):
             self.daemon.choose_language(lang)
         return _cb
+
+    def _make_models_cb(self, mode: str):
+        def _cb(_sender):
+            self.daemon.choose_models(mode)
+            self._tick_models()
+        return _cb
+
+    def _tick_models(self) -> None:
+        get = getattr(self.daemon, "models_mode", None)
+        current = get() if get is not None else "cloud"
+        for mode, mi in self._model_items.items():
+            mi.state = 1 if mode == current else 0
+
+    def refresh_models(self) -> None:
+        _call_on_main(self._tick_models)
 
     def _quit(self, _sender) -> None:
         try:

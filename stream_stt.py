@@ -69,10 +69,25 @@ def available() -> bool:
     return True
 
 
+_SSL_CTX = None
+
+
+def _ssl_context():
+    """certifi's CA bundle (as httpx uses), so a wss:// connect never depends
+    on the Mac's OpenSSL setup: the bundled app has no system CA path."""
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        import ssl
+        import certifi
+        _SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+    return _SSL_CTX
+
+
 def _ws_connect(url: str, headers: dict[str, str], timeout: float):
     from websockets.sync.client import connect
+    kw = {"ssl": _ssl_context()} if url.startswith("wss://") else {}
     return connect(url, additional_headers=headers, open_timeout=timeout,
-                   close_timeout=1.0)
+                   close_timeout=1.0, **kw)
 
 
 def realtime_language(language_code: str | None) -> str:

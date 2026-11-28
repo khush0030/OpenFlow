@@ -92,6 +92,7 @@ from paste import (paste, get_active_app, capture_front_app, capture_paste_targe
 from ai import AIProcessor, AIConfig
 from llm import make_cleanup_provider
 import groq_stt
+import local_stt
 import keys
 import retry_queue
 import llm
@@ -557,6 +558,9 @@ class Daemon:
             streaming=sarvam_cfg.get("streaming", "auto"),
             # Provider failover: Groq Whisper after Sarvam ([failover] read per take).
             fallback=lambda: keys.fallback_stt(self.cfg, self._keys),
+            # Offline: whisper.cpp on this Mac, last ([local] read per take).
+            local=lambda: local_stt.from_config(self.cfg),
+            local_only=lambda: local_stt.local_only(self.cfg),
             # [stt] stream_provider: the take's realtime stream (elevenlabs_stt).
             stream_provider=(self.cfg.get("stt") or {}).get("stream_provider", "sarvam"),
             elevenlabs_key=lambda: keys.elevenlabs_key(self.cfg, self._keys),
@@ -1257,6 +1261,7 @@ class Daemon:
         Verbatim's own model ([cleanup] groq_verbatim_model) if it has one."""
         kw = {"find_key": find_key} if find_key is not None else {}
         primary = make_cleanup_provider(self.cfg)
+        self.ai.local_only = local_stt.local_only(self.cfg)
         self.ai.provider = llm.with_failover(primary, self.cfg, **kw)
         self.ai.verbatim_provider = llm.make_verbatim_provider(self.cfg, primary, **kw)
         if self.ai.verbatim_provider is not None:
@@ -1612,6 +1617,13 @@ class Daemon:
             self._set_cleanup_providers(cache.find if cache is not None else None)
             print(f"[daemon] cleanup LLM -> {self.ai.provider.name} "
                   f"({self.ai.provider.model})", flush=True)
+        # [local] mode (menu bar › Models): STT reads it per take; cleanup
+        # providers are rebuilt.
+        if (fresh.get("local") or {}) != (self.cfg.get("local") or {}):
+            self.cfg["local"] = dict(fresh.get("local") or {})
+            cache = getattr(self, "_keys", None)
+            self._set_cleanup_providers(cache.find if cache is not None else None)
+            self._notify_models()
         # [failover]: read per take (groq_stt.from_config) and per failure (llm).
         if isinstance(fresh.get("failover"), dict):
             self.cfg["failover"] = fresh["failover"]
@@ -1621,6 +1633,29 @@ class Daemon:
         self.set_tone(tone)
         self._persist_general("default_tone", tone.value)
         self._send_widget(self._widget_config())
+
+    def models_mode(self) -> str:
+        return local_stt.mode(self.cfg)
+
+    def choose_models(self, mode: str) -> None:
+        """Menu bar › Models: "cloud", "fallback" or "local". Applies now
+        and is saved to [local] mode."""
+        if mode not in local_stt.MODES:
+            return
+        try:
+            cfg_mod.save_setting("local", "mode", mode)
+        except Exception as e:
+            log_exception("daemon.config", f"could not save local.mode={mode!r}", e)
+        self.cfg.setdefault("local", {})["mode"] = mode
+        cache = getattr(self, "_keys", None)
+        self._set_cleanup_providers(cache.find if cache is not None else None)
+        print(f"[daemon] models -> {mode} (cleanup {self.ai.provider.name})", flush=True)
+        self._notify_models()
+
+    def _notify_models(self) -> None:
+        tray = getattr(self, "_tray", None)
+        if tray is not None and hasattr(tray, "refresh_models"):
+            tray.refresh_models()
 
     def choose_language(self, lang: LanguageMode) -> None:
         self.set_language(lang)

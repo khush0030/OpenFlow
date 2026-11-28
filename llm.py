@@ -208,7 +208,48 @@ FAST_PROVIDERS: dict[str, dict[str, str]] = {
         "model_key": "anthropic_model",
     },
 }
-PROVIDER_CHOICES = ("auto", "sarvam", *FAST_PROVIDERS)
+PROVIDER_CHOICES = ("auto", "sarvam", *FAST_PROVIDERS, "local")
+
+
+class OllamaChat:
+    """Ollama on this Mac ([local]): the offline cleanup provider. Native
+    /api/chat, so keep_alive holds the model in memory and qwen3 skips
+    thinking (think: false)."""
+    name = "local"
+
+    def __init__(self, url: str, model: str, keep_alive: str = "30m",
+                 timeout: float = 30.0) -> None:
+        self.url = url.rstrip("/")
+        self.model = model
+        self.keep_alive = keep_alive
+        self.timeout = timeout
+
+    def complete(self, system: str, user: str, *, max_tokens: int) -> str:
+        body = _post_json("local", f"{self.url}/api/chat", {}, {
+            "model": self.model,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+            "stream": False,
+            "think": False,
+            "keep_alive": self.keep_alive,
+            "options": {"temperature": 0, "num_predict": max_tokens},
+        }, self.timeout)
+        try:
+            text = str(body["message"]["content"])
+        except Exception as e:
+            raise LLMError(f"local: unexpected response {str(body)[:200]}") from e
+        if "</think>" in text:
+            text = text.split("</think>", 1)[1]
+        return text.strip()
+
+
+def make_local_provider(cfg: dict[str, Any] | None) -> OllamaChat | None:
+    """Ollama per [local], or None when it is off."""
+    import local_stt
+    if not local_stt.enabled(cfg):
+        return None
+    l = local_stt.settings(cfg)
+    return OllamaChat(str(l["ollama_url"]), str(l["model"]), str(l["keep_alive"]))
 
 
 def _fast(name: str, model: str, key: str) -> ChatProvider:
@@ -226,7 +267,16 @@ def make_cleanup_provider(cfg: dict[str, Any], *, find_key=find_api_key) -> Chat
     s = {**DEFAULTS["sarvam"], **(cfg.get("sarvam") or {})}
     sarvam = SarvamChat(model=s["chat_model"], api_key_env=s["api_key_env"])
     choice = str(c.get("provider") or "auto").lower()
+    import local_stt
+    if local_stt.local_only(cfg):
+        choice = "local"
     if choice == "sarvam":
+        return sarvam
+    if choice == "local":
+        local = make_local_provider(cfg)
+        if local is not None:
+            return local
+        print("[llm] [cleanup] provider = local but [local] is off — using Sarvam", flush=True)
         return sarvam
     if choice == "auto":
         names = list(FAST_PROVIDERS)
@@ -254,6 +304,9 @@ def make_verbatim_provider(cfg: dict[str, Any], primary: ChatProvider, *,
     from config import DEFAULTS
     c = {**DEFAULTS["cleanup"], **(cfg.get("cleanup") or {})}
     model = str(c.get("groq_verbatim_model") or "").strip()
+    import local_stt
+    if local_stt.local_only(cfg):
+        return None
     if (not model or not isinstance(primary, OpenAICompatChat) or primary.name != "groq"
             or model == primary.model):
         return None
@@ -271,6 +324,8 @@ CLEANUP_BUDGET_S: dict[str, tuple[float, float]] = {
     "sarvam": (4.0, 2.0),
     "groq": (2.5, 1.0),
     "anthropic": (3.0, 1.0),
+    # A cold model load takes seconds; warm qwen3:8b answers in ~1 s.
+    "local": (12.0, 3.0),
 }
 CLEANUP_BUDGET_MAX_S = 20.0
 FALLBACK_ORDER = ("groq", "anthropic", "sarvam")
@@ -320,6 +375,9 @@ def fallback_providers(cfg: dict[str, Any], exclude: str, *,
     c = {**DEFAULTS["cleanup"], **(cfg.get("cleanup") or {})}
     s = {**DEFAULTS["sarvam"], **(cfg.get("sarvam") or {})}
     out: list[ChatProvider] = []
+    import local_stt
+    if local_stt.local_only(cfg):
+        return out          # Local only: never fall back to the cloud
     for name in FALLBACK_ORDER:
         if name == exclude:
             continue
@@ -331,6 +389,10 @@ def fallback_providers(cfg: dict[str, Any], exclude: str, *,
         key = find_key(c.get(f"{name}_api_key_env") or spec["env"], spec["keyring_user"])
         if key:
             out.append(_fast(name, str(c[spec["model_key"]]), key))
+    if exclude != "local":
+        local = make_local_provider(cfg)
+        if local is not None:
+            out.append(local)   # last: works with no network
     return out
 
 

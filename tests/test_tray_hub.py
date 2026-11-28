@@ -35,12 +35,12 @@ def test_open_openflow_is_the_first_item(menu_tray):
 
 
 def test_menu_order_matches_spec(menu_tray):
-    # Spec §6.8: Open OpenFlow, Tone, Language, ─, History, Dictionary, Settings, ─, Quit.
+    # Spec §6.8 + Models: Open OpenFlow, Tone, Language, Models, ─, History, Dictionary, Settings, ─, Quit.
     labels = [k for k in menu_tray.menu.keys() if not str(k).startswith("SeparatorMenuItem")]
-    assert labels == ["Open OpenFlow", "Tone", "Language", "History…", "Dictionary…",
+    assert labels == ["Open OpenFlow", "Tone", "Language", "Models", "History…", "Dictionary…",
                       "Settings…", "Quit OpenFlow"]
     keys = list(menu_tray.menu.keys())
-    assert str(keys[3]).startswith("SeparatorMenuItem") and str(keys[7]).startswith("SeparatorMenuItem")
+    assert str(keys[4]).startswith("SeparatorMenuItem") and str(keys[8]).startswith("SeparatorMenuItem")
 
 
 @pytest.mark.parametrize("label,page", [("Open OpenFlow", "home"), ("Dictionary…", "dictionary"),

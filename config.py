@@ -121,6 +121,23 @@ DEFAULTS: dict[str, Any] = {
         # "off": only the chosen provider.
         "cleanup": "auto",
     },
+    "local": {
+        # Offline fallback (local_stt.py, llm.OllamaChat): when every cloud
+        # provider failed, speech goes to a whisper.cpp server and cleanup
+        # to Ollama, both on this Mac. Off by default: needs both running.
+        # [cleanup] provider = "local" makes cleanup local-first too.
+        # mode: "cloud" (cloud only), "fallback" (cloud, then local when the
+        # cloud fails) or "local" (nothing leaves the Mac). Menu bar › Models.
+        # Older configs: enabled = true means "fallback".
+        "mode": "cloud",
+        "enabled": False,
+        "stt_url": "http://127.0.0.1:8178",
+        "ollama_url": "http://127.0.0.1:11434",
+        "model": "qwen3:8b",
+        # Ollama keeps the model loaded this long after a call, so the next
+        # take doesn't wait for a reload.
+        "keep_alive": "30m",
+    },
     "dictionary": {
         "fuzzy_threshold": 85,
         "inject_into_cleanup": True,

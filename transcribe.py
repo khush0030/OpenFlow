@@ -157,7 +157,13 @@ class Transcriber:
         elevenlabs_key=None,
         elevenlabs_model: str = "scribe_v2_realtime",
         elevenlabs_clean: bool = True,
+        local=None,
+        local_only=None,
     ) -> None:
+        # () -> bool: [local] mode = "local", no cloud step at all.
+        self.local_only = local_only or (lambda: False)
+        # () -> local_stt.LocalWhisper | None: the last, offline step.
+        self.local = local
         self.model = model
         self.elevenlabs_clean = bool(elevenlabs_clean)
         # [stt] stream_provider: "sarvam" or "elevenlabs" (elevenlabs_stt);
@@ -245,7 +251,7 @@ class Transcriber:
         Never raises and never blocks on the network. [sarvam] streaming =
         off turns streaming off whichever provider; [stt] stream_provider =
         "elevenlabs" streams there (elevenlabs_stt), else Sarvam."""
-        if self.streaming == "off":
+        if self.streaming == "off" or self.local_only():
             return None
         if connect is None and not stream_stt.available():
             return None
@@ -307,6 +313,13 @@ class Transcriber:
         self.last_path = "upload"
         opts = opts or TranscribeOptions()
         steps: list[Step] = []
+        if self.local_only():
+            if stream is not None:
+                stream.abort()
+            stream = None
+            if audio.size > 0:
+                steps.append(Step("local", lambda: self._local_stt(audio, opts)))
+        cloud = not self.local_only()
         if stream is not None:
             if stream.matches(opts.language_code, opts.mode):
                 steps.append(Step("stream", lambda: self._finish_stream(stream),
@@ -315,11 +328,14 @@ class Transcriber:
                 stream.abort()
                 print("[transcribe] stream opened for another language/mode — batch",
                       flush=True)
-        if audio.size > 0:
+        if cloud and audio.size > 0:
             steps.append(Step("upload", lambda: self._upload(audio, opts),
                               hedge_s=STREAM_HEDGE_S if steps else None))
             if self.fallback is not None:
                 steps.append(Step("groq", lambda: self._fallback_stt(audio, opts),
+                                  hedge_s=UPLOAD_HEDGE_S))
+            if self.local is not None:
+                steps.append(Step("local", lambda: self._local_stt(audio, opts),
                                   hedge_s=UPLOAD_HEDGE_S))
         if not steps:
             return STTResult(transcript="")
@@ -352,9 +368,10 @@ class Transcriber:
         trimmed = trim_silence(audio, opts.sample_rate, opts.silence_threshold)
         return trimmed, (audio.size - trimmed.size) / opts.sample_rate
 
-    def _fallback_stt(self, audio: np.ndarray, opts: TranscribeOptions):
+    def _fallback_stt(self, audio: np.ndarray, opts: TranscribeOptions, provider=None):
         """The second provider (groq_stt): (STTResult, encode s, trimmed s)."""
-        provider = self.fallback() if self.fallback is not None else None
+        if provider is None:
+            provider = self.fallback() if self.fallback is not None else None
         if provider is None:
             raise RuntimeError("no fallback STT (no Groq key, or [failover] stt = off)")
         t0 = time.monotonic()
@@ -366,6 +383,13 @@ class Transcriber:
         result = provider.transcribe(wav, mode=opts.mode, language_code=opts.language_code,
                                      keyterms=opts.keyterms)
         return result, encode_s, trimmed_s
+
+    def _local_stt(self, audio: np.ndarray, opts: TranscribeOptions):
+        """The offline step (local_stt): same contract as _fallback_stt."""
+        provider = self.local() if self.local is not None else None
+        if provider is None:
+            raise RuntimeError("no local STT ([local] enabled = false)")
+        return self._fallback_stt(audio, opts, provider=provider)
 
     def _upload(self, audio: np.ndarray, opts: TranscribeOptions):
         """Sarvam batch: (STTResult, encode seconds, trimmed seconds). Runs

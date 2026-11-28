@@ -30,7 +30,7 @@ class AIProcessor:
         self.verbatim_provider: ChatProvider | None = None
 
     def _call(self, system: str, user: str, provider: ChatProvider | None = None) -> str:
-        p = provider or self.sarvam
+        p = provider or (self.provider if getattr(self, "local_only", False) else self.sarvam)
         if getattr(p, "traces", False):     # llm.FailoverChat notes who answered
             return p.complete(system, user, max_tokens=self.cfg.max_tokens)
         try:
