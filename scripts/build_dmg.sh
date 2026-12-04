@@ -2,13 +2,14 @@
 # Build OpenFlow.app then wrap it in a .dmg installer.
 #
 # Usage:
-#   ./scripts/build_dmg.sh                 # build + dmg
-#   SIGN_ID="Developer ID Application: ..." ./scripts/build_dmg.sh   # codesign
-#   NOTARIZE=1 NOTARY_PROFILE=openflow-notary ./scripts/build_dmg.sh # notarize
+#   ./scripts/build_dmg.sh     # dev: signed with "OpenFlow Local Dev"
+#   SIGN_ID="Developer ID Application: Name (TEAMID)" \
+#   NOTARIZE=1 NOTARY_PROFILE=<notarytool profile> ./scripts/build_dmg.sh
+#                              # release: Developer ID, notarized, stapled
 #
 # Requires:
 #   - .venv with pyinstaller installed
-#   - create-dmg in PATH (`brew install create-dmg`) for the .dmg step
+#   - create-dmg (optional, nicer window layout); falls back to hdiutil
 #
 set -euo pipefail
 
@@ -32,43 +33,58 @@ VERSION="${VERSION:-0.1.0}"
 echo "==> Cleaning previous build"
 rm -rf build dist
 
+SIGN_IDENT="${SIGN_ID:-OpenFlow Local Dev}"
+# The dev identity lives in its own keychain (scripts/setup_codesign.sh).
+DEV_KEYCHAIN="$HOME/Library/Keychains/openflow-signing.keychain-db"
+DEV_PASS="$HOME/.openflow/.build-keychain-pass"
+if [[ -z "${SIGN_ID:-}" && -f "$DEV_KEYCHAIN" && -f "$DEV_PASS" ]]; then
+    security unlock-keychain -p "$(cat "$DEV_PASS")" "$DEV_KEYCHAIN"
+fi
+
 echo "==> Building PyInstaller bundle"
-"$VENV/bin/pyinstaller" --noconfirm --clean openflow.spec
+OPENFLOW_SIGN_ID="$SIGN_IDENT" "$VENV/bin/pyinstaller" --noconfirm --clean openflow.spec
 
 if [[ ! -d "dist/OpenFlow.app" ]]; then
     echo "PyInstaller did not produce dist/OpenFlow.app" >&2
     exit 1
 fi
 
-# Deep-sign with our stable identity. PyInstaller's codesign_identity only
-# signs the main executable; nested frameworks/dylibs keep PyInstaller's
-# ad-hoc signature, which fails hardened-runtime team-id matching at load
-# time. Re-sign everything with the same identity.
-SIGN_IDENT="${SIGN_ID:-OpenFlow Local Dev}"
-if security find-identity -v -p codesigning | grep -q "$SIGN_IDENT"; then
-    echo "==> Deep-signing all nested binaries with: $SIGN_IDENT"
-    find dist/OpenFlow.app -type f \( -name "*.dylib" -o -name "*.so" -o -name "Python" \) \
-        -exec codesign --force --sign "$SIGN_IDENT" {} \; 2>/dev/null
-    codesign --force --deep --sign "$SIGN_IDENT" dist/OpenFlow.app
+# Sign inside-out with Hardened Runtime + secure timestamp (what notarization
+# requires). Default identity is the self-signed "OpenFlow Local Dev"; set
+# SIGN_ID to a "Developer ID Application: ..." identity for a release.
+# No --deep: it signs in the wrong order and drops entitlements.
+APP="dist/OpenFlow.app"
+if ! security find-identity -v -p codesigning | grep -qF "$SIGN_IDENT"; then
+    if [[ -n "${SIGN_ID:-}" ]]; then
+        echo "Signing identity not found: $SIGN_ID" >&2; exit 1
+    fi
+    echo "==> '$SIGN_IDENT' not found; leaving PyInstaller's ad-hoc signature"
+    SIGN_IDENT=""
+fi
+# The self-signed dev identity has no timestamp authority access.
+TS_FLAG="--timestamp"
+[[ -z "${SIGN_ID:-}" ]] && TS_FLAG="--timestamp=none"
+sign() { codesign --force --options runtime "$TS_FLAG" --sign "$SIGN_IDENT" "$@"; }
+
+if [[ -n "$SIGN_IDENT" ]]; then
+    echo "==> Signing nested Mach-O files with: $SIGN_IDENT"
+    # Every Mach-O file except the main executable, deepest paths first.
+    while IFS= read -r f; do
+        [[ "$f" == "$APP/Contents/MacOS/openflow" ]] && continue
+        if file -b "$f" | grep -q "Mach-O"; then sign "$f" >/dev/null; fi
+    done < <(find "$APP/Contents" -type f ! -path "*/_CodeSignature/*" \
+             | awk '{ print gsub("/","/") "\t" $0 }' | sort -rn | cut -f2-)
+    # Then each framework bundle (its versioned dir), deepest first.
+    while IFS= read -r fw; do
+        v=$(find "$fw/Versions" -mindepth 1 -maxdepth 1 -type d ! -name Current 2>/dev/null | head -1)
+        sign "${v:-$fw}" >/dev/null
+    done < <(find "$APP/Contents" -name '*.framework' -type d \
+             | awk '{ print gsub("/","/") "\t" $0 }' | sort -rn | cut -f2-)
+    echo "==> Signing app bundle with entitlements"
+    sign --entitlements entitlements.plist "$APP/Contents/MacOS/openflow"
+    sign --entitlements entitlements.plist "$APP"
     echo "==> Verifying signature"
-    codesign --verify --deep dist/OpenFlow.app && echo "  ✓ signature valid"
-fi
-
-# Optional codesign
-if [[ -n "${SIGN_ID:-}" ]]; then
-    echo "==> Codesigning with: $SIGN_ID"
-    codesign --force --options runtime --deep --sign "$SIGN_ID" \
-        --entitlements entitlements.plist dist/OpenFlow.app
-fi
-
-# Optional notarize (xcrun notarytool, expects stored credentials profile)
-if [[ "${NOTARIZE:-0}" == "1" ]]; then
-    : "${NOTARY_PROFILE:?set NOTARY_PROFILE to the notarytool profile name}"
-    ZIP="dist/OpenFlow-${VERSION}-notarize.zip"
-    /usr/bin/ditto -c -k --keepParent dist/OpenFlow.app "$ZIP"
-    xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
-    xcrun stapler staple dist/OpenFlow.app
-    rm -f "$ZIP"
+    codesign --verify --deep --strict --verbose=2 "$APP"
 fi
 
 # DMG
@@ -76,7 +92,7 @@ DMG="dist/OpenFlow-${VERSION}.dmg"
 rm -f "$DMG"
 
 if command -v create-dmg >/dev/null 2>&1; then
-    echo "==> Building DMG: $DMG"
+    echo "==> Building DMG (create-dmg): $DMG"
     create-dmg \
         --volname "OpenFlow ${VERSION}" \
         --window-pos 200 120 \
@@ -86,10 +102,38 @@ if command -v create-dmg >/dev/null 2>&1; then
         --hide-extension "OpenFlow.app" \
         --app-drop-link 480 180 \
         --no-internet-enable \
-        "$DMG" "dist/OpenFlow.app"
-    echo "==> Done: $DMG"
+        "$DMG" "$APP"
 else
-    echo "create-dmg not installed; skipping .dmg packaging."
-    echo "  brew install create-dmg"
-    echo "  Bundle is at dist/OpenFlow.app — drag it to /Applications manually."
+    echo "==> Building DMG (hdiutil): $DMG"
+    STAGE="$(mktemp -d)"
+    cp -R "$APP" "$STAGE/"
+    ln -s /Applications "$STAGE/Applications"
+    hdiutil create -quiet -volname "OpenFlow ${VERSION}" -srcfolder "$STAGE" \
+        -ov -format UDZO "$DMG"
+    rm -rf "$STAGE"
 fi
+
+if [[ -n "${SIGN_ID:-}" ]]; then
+    echo "==> Signing DMG"
+    codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
+fi
+
+# Notarize the DMG (covers the app inside), then staple both.
+if [[ "${NOTARIZE:-0}" == "1" ]]; then
+    : "${SIGN_ID:?NOTARIZE=1 needs SIGN_ID (a Developer ID Application identity)}"
+    : "${NOTARY_PROFILE:?set NOTARY_PROFILE to the notarytool keychain profile name}"
+    echo "==> Notarizing $DMG"
+    OUT="$(xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1)"
+    echo "$OUT"
+    if ! grep -q "status: Accepted" <<<"$OUT"; then
+        ID="$(awk '/^ *id:/ {print $2; exit}' <<<"$OUT")"
+        [[ -n "$ID" ]] && xcrun notarytool log "$ID" --keychain-profile "$NOTARY_PROFILE"
+        echo "Notarization failed" >&2; exit 1
+    fi
+    xcrun stapler staple "$DMG"
+    xcrun stapler staple "$APP"
+    echo "==> Gatekeeper check"
+    spctl -a -vvv -t open --context context:primary-signature "$DMG"
+    spctl -a -vvv "$APP"
+fi
+echo "==> Done: $DMG"

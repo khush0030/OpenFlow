@@ -11,6 +11,7 @@
 
 # -- Imports --------------------------------------------------------------
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+import os
 import sys
 
 block_cipher = None
@@ -78,7 +79,9 @@ exe = EXE(
     console=not is_macos,    # macOS: windowed (no terminal); other: console
     disable_windowed_traceback=False,
     target_arch=None,
-    codesign_identity="OpenFlow Local Dev",
+    # build_dmg.sh sets OPENFLOW_SIGN_ID (Developer ID for releases); local
+    # builds keep the self-signed dev identity. The scripts re-sign after.
+    codesign_identity=os.environ.get("OPENFLOW_SIGN_ID", "OpenFlow Local Dev"),
     entitlements_file="entitlements.plist",
 )
 coll = COLLECT(
