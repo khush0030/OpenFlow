@@ -38,7 +38,8 @@ SIGN_IDENT="${SIGN_ID:-OpenFlow Local Dev}"
 DEV_KEYCHAIN="$HOME/Library/Keychains/openflow-signing.keychain-db"
 DEV_PASS="$HOME/.openflow/.build-keychain-pass"
 if [[ -z "${SIGN_ID:-}" && -f "$DEV_KEYCHAIN" && -f "$DEV_PASS" ]]; then
-    security unlock-keychain -p "$(cat "$DEV_PASS")" "$DEV_KEYCHAIN"
+    source scripts/signing_keychain.sh
+    use_signing_keychain
 fi
 
 echo "==> Building PyInstaller bundle"

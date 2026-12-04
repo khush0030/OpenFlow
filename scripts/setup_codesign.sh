@@ -40,10 +40,9 @@ echo "==> Creating keychain $KEYCHAIN"
 security set-keychain-settings "$KEYCHAIN"   # no auto-lock timeout
 security unlock-keychain -p "$PASS" "$KEYCHAIN"
 
-# Put it in the user search list (ahead of login) so codesign finds it.
-existing=$(security list-keychains -d user | tr -d '"' | grep -v "$KEYCHAIN" || true)
-# shellcheck disable=SC2086
-security list-keychains -d user -s "$KEYCHAIN" $existing
+# Not added to the search list permanently: the build scripts add it only
+# while they run (scripts/signing_keychain.sh), so it can't cause password
+# prompts after a reboot.
 
 echo "==> Generating self-signed code-signing certificate '$IDENTITY'"
 TMPDIR="$(mktemp -d)"

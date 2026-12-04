@@ -17,7 +17,8 @@ if [[ ! -f "$KEYCHAIN" || ! -f "$PASS_FILE" ]]; then
   echo "No signing keychain — run ./scripts/setup_codesign.sh first." >&2
   exit 1
 fi
-security unlock-keychain -p "$(cat "$PASS_FILE")" "$KEYCHAIN"
+source scripts/signing_keychain.sh
+use_signing_keychain
 
 rm -rf build dist
 .venv/bin/pyinstaller --noconfirm openflow.spec
