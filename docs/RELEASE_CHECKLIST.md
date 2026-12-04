@@ -51,6 +51,27 @@ Check the app relaunched cleanly:
 - [ ] Home, Insights (every tab), History, Dictionary, Tone & language,
       Settings, Help: nothing clipped at your usual window size
 
+## Public release (GitHub Releases + Sparkle)
+
+- [ ] `[project] version` and `[tool.openflow] build` raised in
+      `pyproject.toml` (build +1 every release); committed and pushed
+- [ ] Optional notes in `docs/release-notes/<version>.md`
+- [ ] `./scripts/release.sh`: ends with "EdDSA signature verified"; the log
+      shows notarization `status: Accepted` and `spctl` accepted the DMG and app
+- [ ] `codesign --verify --deep --strict dist/OpenFlow.app` passes (Sparkle
+      framework included)
+- [ ] Install the DMG on a clean account or Mac: opens without a Gatekeeper
+      warning; mic prompt, hotkeys, paste and the menu bar all work
+- [ ] Menu bar › **Check for Updates…** says OpenFlow is up to date
+- [ ] `./scripts/release.sh --skip-build --publish`; the release page has
+      `OpenFlow-<version>.dmg` and `appcast.xml`, and
+      `curl -sL https://github.com/khush0030/OpenFlow/releases/latest/download/appcast.xml`
+      lists the new build
+- [ ] From the previous version, **Check for Updates…** offers and installs it
+- [ ] The `openflow` Sparkle key is backed up
+      (`vendor/Sparkle/bin/generate_keys --account openflow -x <file>`, kept
+      offline). Losing it means existing installs can't take updates.
+
 ## Afterwards
 
 - [ ] PR test plan ticked; anything that failed is filed or fixed before merging

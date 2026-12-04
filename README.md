@@ -69,6 +69,20 @@ Linux are not supported. What's shipped and what's next:
 
 ## Install
 
+### Download (recommended)
+
+1. Download the latest `OpenFlow-<version>.dmg` from
+   [GitHub Releases](https://github.com/khush0030/OpenFlow/releases/latest).
+2. Open it and drag **OpenFlow** to **Applications**. The app is signed with
+   a Developer ID and notarized by Apple, so it opens without warnings.
+3. Launch OpenFlow from Applications or Spotlight and follow the first-run
+   window (microphone, accessibility, API key).
+
+OpenFlow checks for updates once a day (Sparkle) and asks before installing
+one. **Check for Updates…** in the menu bar checks now.
+
+### From source
+
 Requirements: macOS 13+, Python 3.10+ (3.12 recommended), a
 [Sarvam API key](https://dashboard.sarvam.ai).
 
@@ -93,7 +107,7 @@ While it runs, OpenFlow sits in the Dock: click it to open the window, and
 quit it there (or ⌘Q) to close everything, including the menu bar icon and
 widget. Turn off **Settings › General › Show in Dock** for a menu-bar-only app.
 
-A signed, notarized DMG with auto-update is planned (Roadmap, Phase 7).
+Builds from source don't auto-update; `git pull` and rebuild.
 
 ### First run
 
@@ -317,11 +331,33 @@ failing test → fix → full suite → `./scripts/build_app.sh --deploy` → ch
 it on screen. Tests never play sounds, open sockets to Sarvam, or touch the
 real `~/.openflow`.
 
-Signed, notarized DMG (needs a Developer ID):
+### Releasing
+
+The version lives only in `pyproject.toml`: `[project] version` (shown to
+users, names the DMG and the `v<version>` tag) and `[tool.openflow] build`
+(`CFBundleVersion`, which Sparkle compares; raise it by one every release).
+Sparkle 2 is fetched at a pinned version by `scripts/fetch_sparkle.sh` into
+`vendor/` (not committed). Updates are signed with the EdDSA key in the login
+keychain under the account `openflow`.
 
 ```bash
-SIGN_ID="Developer ID Application: Your Name (TEAMID)" \
-NOTARIZE=1 NOTARY_PROFILE=openflow-notary ./scripts/build_dmg.sh
+# 1. bump version/build in pyproject.toml, commit, push
+# 2. build, sign, notarize, staple, write + verify dist/release/appcast.xml
+./scripts/release.sh
+# 3. upload the DMG and appcast.xml to the GitHub release v<version>
+./scripts/release.sh --skip-build --publish
+```
+
+Defaults: `SIGN_ID="Developer ID Application: Khush Mutha (K9GRC3HUFG)"`,
+`NOTARY_PROFILE=notchdisk-notary` (a `xcrun notarytool store-credentials`
+profile). Optional release notes: `docs/release-notes/<version>.md`. The full
+checklist is [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md).
+
+Just a DMG, without the appcast:
+
+```bash
+SIGN_ID="Developer ID Application: Khush Mutha (K9GRC3HUFG)" \
+NOTARIZE=1 NOTARY_PROFILE=notchdisk-notary ./scripts/build_dmg.sh
 ```
 
 ## Contributing
