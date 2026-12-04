@@ -27,6 +27,14 @@ dependencies = [
 [project.scripts]
 openflow = "cli:main"
 
+# Release metadata (openflow.spec, scripts/release.sh). `version` above is
+# the single source for CFBundleShortVersionString and the DMG name; `build`
+# is CFBundleVersion, the integer Sparkle compares. Raise it by one for every
+# release that ships (OPENFLOW_BUILD overrides it for a one-off build).
+[tool.openflow]
+bundle_id = "com.khushbuilds.openflow"
+build = 1
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

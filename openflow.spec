@@ -15,6 +15,23 @@ import os
 import sys
 
 block_cipher = None
+
+# -- Version (single source: pyproject.toml) -------------------------------
+import tomllib
+with open("pyproject.toml", "rb") as _f:
+    _pp = tomllib.load(_f)
+APP_VERSION = _pp["project"]["version"]
+APP_BUILD = str(int(os.environ.get("OPENFLOW_BUILD") or _pp["tool"]["openflow"]["build"]))
+BUNDLE_ID = _pp["tool"]["openflow"]["bundle_id"]
+
+# -- Sparkle 2 (auto-update) -----------------------------------------------
+# The framework itself is copied into Contents/Frameworks by the build
+# scripts (scripts/embed_sparkle.sh) after PyInstaller, so its symlinks and
+# XPC services survive. The feed is the latest GitHub release's appcast.
+SPARKLE_FEED_URL = "https://github.com/khush0030/OpenFlow/releases/latest/download/appcast.xml"
+# EdDSA public key of the `openflow` account in the login keychain
+# (vendor/Sparkle/bin/generate_keys --account openflow -p).
+SPARKLE_PUBLIC_ED_KEY = "sMQiTXIf8Ra4oyGXRTF0L46MdxkZxUf+GJ/wPPB0ceM="
 is_macos = sys.platform == "darwin"
 
 # httpx is used for Sarvam STT + chat (WAV payloads: wavio.py, stdlib)
@@ -101,13 +118,18 @@ if is_macos:
         coll,
         name="OpenFlow.app",
         icon="assets/logo/icon.icns",
-        bundle_identifier="com.openflow.dictation",
+        bundle_identifier=BUNDLE_ID,
         info_plist={
             "LSUIElement": True,         # tray-only, no Dock icon
             # Background tray app: App Nap throttles the widget-pump loop
             # (mic level, Undo/Retry timers, widget watchdog).
             "NSAppSleepDisabled": True,
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": APP_VERSION,
+            "CFBundleVersion": APP_BUILD,
+            "SUFeedURL": SPARKLE_FEED_URL,
+            "SUPublicEDKey": SPARKLE_PUBLIC_ED_KEY,
+            "SUEnableAutomaticChecks": True,
+            "SUScheduledCheckInterval": 86400,
             "NSMicrophoneUsageDescription":
                 "OpenFlow needs the microphone to capture your dictation.",
             "NSAppleEventsUsageDescription":
