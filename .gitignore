@@ -56,3 +56,6 @@ test.wav
 # Quality evals: built from the user's own dictations; never committed.
 evals/data/
 evals/runs/
+
+# Sparkle (scripts/fetch_sparkle.sh)
+vendor/

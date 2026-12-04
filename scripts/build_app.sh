@@ -27,7 +27,9 @@ rm -rf build dist
 while IFS= read -r fw; do
   v=$(find "$fw/Versions" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)
   codesign --force --options runtime --timestamp -s "OpenFlow Local Dev" "${v:-$fw}" >/dev/null
-done < <(find dist/OpenFlow.app -name '*.framework' -type d -prune)
+done < <(find dist/OpenFlow.app -name '*.framework' -type d ! -name Sparkle.framework -prune)
+# Sparkle (auto-update), signed in its own order.
+./scripts/embed_sparkle.sh dist/OpenFlow.app "OpenFlow Local Dev" --timestamp=none
 codesign --force --options runtime --timestamp --entitlements entitlements.plist \
   -s "OpenFlow Local Dev" dist/OpenFlow.app
 codesign --verify --deep --strict dist/OpenFlow.app

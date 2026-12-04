@@ -27,8 +27,8 @@ if [[ ! -x "$VENV/bin/python" ]]; then
     exit 1
 fi
 
-VERSION="$(grep -E '^version' pyproject.toml | head -1 | sed -E 's/version *= *"(.*)"/\1/')"
-VERSION="${VERSION:-0.1.0}"
+# Single source: pyproject.toml (openflow.spec reads the same values).
+VERSION="$("$VENV/bin/python" -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
 
 echo "==> Cleaning previous build"
 rm -rf build dist
@@ -66,6 +66,12 @@ TS_FLAG="--timestamp"
 [[ -z "${SIGN_ID:-}" ]] && TS_FLAG="--timestamp=none"
 sign() { codesign --force --options runtime "$TS_FLAG" --sign "$SIGN_IDENT" "$@"; }
 
+# Sparkle (auto-update): copied in after PyInstaller and signed in its own
+# order (XPC services, Autoupdate, Updater.app, framework); the loops below
+# skip it.
+echo "==> Embedding Sparkle"
+./scripts/embed_sparkle.sh "$APP" "$SIGN_IDENT" "$TS_FLAG"
+
 if [[ -n "$SIGN_IDENT" ]]; then
     echo "==> Signing nested Mach-O files with: $SIGN_IDENT"
     # Every Mach-O file except the main executable, deepest paths first.
@@ -73,12 +79,13 @@ if [[ -n "$SIGN_IDENT" ]]; then
         [[ "$f" == "$APP/Contents/MacOS/openflow" ]] && continue
         if file -b "$f" | grep -q "Mach-O"; then sign "$f" >/dev/null; fi
     done < <(find "$APP/Contents" -type f ! -path "*/_CodeSignature/*" \
+             ! -path "*/Sparkle.framework/*" \
              | awk '{ print gsub("/","/") "\t" $0 }' | sort -rn | cut -f2-)
     # Then each framework bundle (its versioned dir), deepest first.
     while IFS= read -r fw; do
         v=$(find "$fw/Versions" -mindepth 1 -maxdepth 1 -type d ! -name Current 2>/dev/null | head -1)
         sign "${v:-$fw}" >/dev/null
-    done < <(find "$APP/Contents" -name '*.framework' -type d \
+    done < <(find "$APP/Contents" -name '*.framework' -type d ! -name Sparkle.framework \
              | awk '{ print gsub("/","/") "\t" $0 }' | sort -rn | cut -f2-)
     echo "==> Signing app bundle with entitlements"
     sign --entitlements entitlements.plist "$APP/Contents/MacOS/openflow"
