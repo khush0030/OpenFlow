@@ -81,7 +81,8 @@ except Exception as _e:
 
 
 _OWN_NAMES = {"openflow", "openflow.app"}
-_OWN_BUNDLES = {"com.openflow.dictation"}
+# The release bundle id, and the pre-release one (older installs).
+_OWN_BUNDLES = {"com.khushbuilds.openflow", "com.openflow.dictation"}
 _VK_V = 9
 _VK_Z = 6
 _NS_APP_ACTIVATE_IGNORING_OTHERS = 1 << 1

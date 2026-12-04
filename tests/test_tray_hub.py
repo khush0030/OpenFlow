@@ -61,7 +61,7 @@ def popen(monkeypatch):
     calls: list[dict] = []
     monkeypatch.setattr(tray.subprocess, "Popen",
                         lambda cmd, env=None, cwd=None: calls.append({"cmd": cmd, "env": env, "cwd": cwd}))
-    monkeypatch.setenv("__CFBundleIdentifier", "com.openflow.dictation")
+    monkeypatch.setenv("__CFBundleIdentifier", "com.khushbuilds.openflow")
     monkeypatch.setenv("LaunchInstanceID", "x")
     return calls
 

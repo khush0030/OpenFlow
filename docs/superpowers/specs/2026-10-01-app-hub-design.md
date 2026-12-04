@@ -141,7 +141,7 @@ Try it (a text box to dictate into). Same trigger as today.
 4. Live config: hotkeys re-registered, sounds enabled/volume, tone/language
    defaults, all on the existing mtime poll. Menu bar tone/language choices
    write to config.
-5. Launch at login writes `~/Library/LaunchAgents/com.openflow.dictation.plist`
+5. Launch at login writes `~/Library/LaunchAgents/com.khushbuilds.openflow.plist`
    (same as `install_macos.sh`) or removes it.
 6. Input Monitoring check (`IOHIDCheckAccess`) in permissions and doctor.
 7. Control socket (§3) and `rerun` (cleanup of stored raw text with another tone).

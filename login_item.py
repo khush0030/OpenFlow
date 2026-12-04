@@ -1,6 +1,6 @@
 """Launch at login via a per-user LaunchAgent (app-hub spec §5.6, §6.5).
 
-Writes the same ~/Library/LaunchAgents/com.openflow.dictation.plist that
+Writes the same ~/Library/LaunchAgents/com.khushbuilds.openflow.plist that
 scripts/install_macos.sh does. enable()/disable() only write or remove the
 file, which launchd reads at the next login; load()/unload() talk to
 launchctl and run only when a caller asks for them (loading a RunAtLoad
@@ -13,6 +13,9 @@ itself can't supervise: it runs `open -a`, which exits at once, so launchd
 has nothing to keep alive. The guard is written and removed with the login
 agent; refresh_guard() (at daemon start) adds it for users who turned
 Open at login on before it existed.
+
+Before the 0.1.0 release the label was com.openflow.dictation (LEGACY_LABEL);
+migrate_legacy() (run by refresh_guard) moves those plists to the new label.
 """
 from __future__ import annotations
 
@@ -24,7 +27,9 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-LABEL = "com.openflow.dictation"
+# Matches the app's bundle identifier (pyproject.toml [tool.openflow]).
+LABEL = "com.khushbuilds.openflow"
+LEGACY_LABEL = "com.openflow.dictation"
 _LAUNCHCTL = "/bin/launchctl"
 _REPO_ROOT = Path(__file__).resolve().parent
 _HOME_LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
@@ -118,6 +123,35 @@ def build_plist(program: list[str], log_dir: Path) -> dict:
     return data
 
 
+def _legacy_paths() -> tuple[Path, Path]:
+    return (LAUNCH_AGENTS_DIR / f"{LEGACY_LABEL}.plist",
+            LAUNCH_AGENTS_DIR / f"{LEGACY_LABEL}.guard.plist")
+
+
+def migrate_legacy(runner: Callable = subprocess.run, uid: int | None = None) -> bool:
+    """Move Open at login from the pre-release label (LEGACY_LABEL) to LABEL:
+    write the new plists when the old login agent was ours, then remove the
+    old ones and unload the old guard. The old login agent isn't booted out:
+    its `open -a` already exited, and launchd drops it at logout. True when
+    anything was migrated."""
+    old_login, old_guard = _legacy_paths()
+    if not old_login.exists() and not old_guard.exists():
+        return False
+    data = _read_plist(old_login)
+    if data is not None and data.get("Label") == LEGACY_LABEL:
+        enable()
+    for p in (old_login, old_guard):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    uid = os.getuid() if uid is None else uid
+    if _launchctl_ok(["print", f"gui/{uid}/{LEGACY_LABEL}.guard"], runner):
+        _launchctl(["bootout", f"gui/{uid}/{LEGACY_LABEL}.guard"], runner, "bootout legacy guard")
+    print("[login_item] migrated Open at login to " + LABEL, flush=True)
+    return True
+
+
 def _guard_path_for(path: Path) -> Path:
     return path.parent / f"{GUARD_LABEL}.plist"
 
@@ -157,6 +191,11 @@ def disable(path: Path | None = None) -> bool:
     KeepAlive, and a loaded guard does nothing once its plist is gone, see
     guard_installed.)"""
     path = Path(path or default_plist_path())
+    for legacy in _legacy_paths():
+        try:
+            legacy.unlink()
+        except FileNotFoundError:
+            pass
     try:
         _guard_path_for(path).unlink()
     except FileNotFoundError:
@@ -189,6 +228,10 @@ def refresh_guard(runner: Callable = subprocess.run, uid: int | None = None,
     """Daemon start: with Open at login on, make sure the guard plist is
     current and loaded (it doesn't run at load, so loading it starts
     nothing). True when it is in place. Off: leaves everything alone."""
+    try:
+        migrate_legacy(runner, uid)
+    except Exception as e:
+        print(f"[login_item] legacy migration failed: {e}", flush=True)
     if not is_enabled():
         return False
     path = guard_plist_path()

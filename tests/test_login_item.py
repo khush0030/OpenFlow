@@ -16,14 +16,14 @@ import login_item
 
 @pytest.fixture
 def plist(tmp_path):
-    return tmp_path / "LaunchAgents" / "com.openflow.dictation.plist"
+    return tmp_path / "LaunchAgents" / "com.khushbuilds.openflow.plist"
 
 
 def test_default_path_is_the_install_script_one():
-    assert login_item.LABEL == "com.openflow.dictation"
+    assert login_item.LABEL == "com.khushbuilds.openflow"
     assert login_item._HOME_LAUNCH_AGENTS == Path.home() / "Library/LaunchAgents"
     assert login_item.default_plist_path() == (
-        login_item.LAUNCH_AGENTS_DIR / "com.openflow.dictation.plist")
+        login_item.LAUNCH_AGENTS_DIR / "com.khushbuilds.openflow.plist")
 
 
 def test_suite_never_points_at_the_real_launch_agents():
@@ -74,7 +74,7 @@ def test_enable_writes_the_install_script_plist(plist, tmp_path):
     with open(plist, "rb") as f:
         data = plistlib.load(f)
     assert data == {
-        "Label": "com.openflow.dictation",
+        "Label": "com.khushbuilds.openflow",
         "ProgramArguments": ["/usr/bin/open", "-a", "/Applications/OpenFlow.app"],
         "RunAtLoad": True,
         "KeepAlive": False,
@@ -84,7 +84,7 @@ def test_enable_writes_the_install_script_plist(plist, tmp_path):
     assert login_item.is_enabled(plist)
     # The guard is written next to it; no temp file is left.
     assert sorted(p.name for p in plist.parent.iterdir()) == [
-        "com.openflow.dictation.guard.plist", plist.name]
+        "com.khushbuilds.openflow.guard.plist", plist.name]
 
 
 def test_enable_dev_sets_working_directory(plist, monkeypatch, tmp_path):
@@ -135,7 +135,7 @@ def test_load_and_unload_call_launchctl_only_when_asked(plist):
     assert login_item.unload(runner=runner, uid=501) is True
     assert calls == [
         ["/bin/launchctl", "bootstrap", "gui/501", str(plist)],
-        ["/bin/launchctl", "bootout", "gui/501/com.openflow.dictation"],
+        ["/bin/launchctl", "bootout", "gui/501/com.khushbuilds.openflow"],
     ]
 
 
@@ -149,7 +149,7 @@ def test_load_reports_failure(plist):
 # -- Supervision: the guard agent (reliability audit 2026-10-11) -------------
 
 def _guard(plist):
-    with open(plist.parent / "com.openflow.dictation.guard.plist", "rb") as f:
+    with open(plist.parent / "com.khushbuilds.openflow.guard.plist", "rb") as f:
         return plistlib.load(f)
 
 
@@ -159,7 +159,7 @@ def test_enable_writes_the_guard_next_to_it(plist, tmp_path, monkeypatch):
                         "/Applications/OpenFlow.app/Contents/MacOS/openflow")
     login_item.enable(plist, log_dir=tmp_path / "logs")
     g = _guard(plist)
-    assert g["Label"] == "com.openflow.dictation.guard"
+    assert g["Label"] == "com.khushbuilds.openflow.guard"
     assert g["ProgramArguments"][-1] == "supervise"
     assert g["ProgramArguments"][0].endswith("OpenFlow.app/Contents/MacOS/openflow")
     assert g["StartInterval"] == login_item.GUARD_INTERVAL_S
@@ -187,7 +187,7 @@ def test_guard_runs_the_installed_app_from_source(monkeypatch, tmp_path):
 
 def test_disable_removes_the_guard_too(plist):
     login_item.enable(plist, program=["/bin/true"])
-    assert login_item.guard_installed(plist.parent / "com.openflow.dictation.guard.plist")
+    assert login_item.guard_installed(plist.parent / "com.khushbuilds.openflow.guard.plist")
     login_item.disable(plist)
     assert list(plist.parent.iterdir()) == []
 
@@ -220,7 +220,7 @@ def test_refresh_guard_adds_and_loads_a_missing_guard(tmp_path):
     run = _Launchctl(loaded=False)
     assert login_item.refresh_guard(runner=run, uid=501, log_dir=tmp_path) is True
     assert login_item.guard_plist_path().exists()
-    assert run.calls == [["print", "gui/501/com.openflow.dictation.guard"],
+    assert run.calls == [["print", "gui/501/com.khushbuilds.openflow.guard"],
                          ["bootstrap", "gui/501", str(login_item.guard_plist_path())]]
 
 
@@ -228,7 +228,7 @@ def test_refresh_guard_leaves_a_current_loaded_guard_alone(tmp_path):
     login_item.enable(program=["/bin/true"], log_dir=tmp_path)
     run = _Launchctl(loaded=True)
     assert login_item.refresh_guard(runner=run, uid=501, log_dir=tmp_path) is True
-    assert run.calls == [["print", "gui/501/com.openflow.dictation.guard"]]
+    assert run.calls == [["print", "gui/501/com.khushbuilds.openflow.guard"]]
 
 
 def test_refresh_guard_reloads_a_changed_guard(tmp_path):
@@ -238,3 +238,30 @@ def test_refresh_guard_reloads_a_changed_guard(tmp_path):
     assert login_item.refresh_guard(runner=run, uid=501, log_dir=tmp_path) is True
     assert [c[0] for c in run.calls] == ["print", "bootout", "bootstrap"]
     assert _guard(login_item.default_plist_path())["StartInterval"] == login_item.GUARD_INTERVAL_S
+
+
+def test_migrates_the_pre_release_label(tmp_path):
+    d = login_item.LAUNCH_AGENTS_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    old = d / "com.openflow.dictation.plist"
+    old_guard = d / "com.openflow.dictation.guard.plist"
+    with open(old, "wb") as f:
+        plistlib.dump({"Label": "com.openflow.dictation", "ProgramArguments": ["/bin/true"]}, f)
+    with open(old_guard, "wb") as f:
+        plistlib.dump({"Label": "com.openflow.dictation.guard"}, f)
+    calls = []
+
+    class R:
+        returncode = 0
+        stderr = ""
+
+    def runner(cmd, **_kw):
+        calls.append(cmd[1:])
+        return R()
+
+    assert login_item.migrate_legacy(runner, uid=501)
+    assert not old.exists() and not old_guard.exists()
+    assert login_item.is_enabled()
+    assert login_item.guard_installed()
+    assert ["bootout", "gui/501/com.openflow.dictation.guard"] in calls
+    assert not login_item.migrate_legacy(runner, uid=501)

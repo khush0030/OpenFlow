@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 KEYCHAIN="$HOME/Library/Keychains/openflow-signing.keychain-db"
 PASS_FILE="$HOME/.openflow/.build-keychain-pass"
 APP_DEST="/Applications/OpenFlow.app"
-PLIST="$HOME/Library/LaunchAgents/com.openflow.dictation.plist"
+PLIST="$HOME/Library/LaunchAgents/com.khushbuilds.openflow.plist"
 
 if [[ ! -f "$KEYCHAIN" || ! -f "$PASS_FILE" ]]; then
   echo "No signing keychain — run ./scripts/setup_codesign.sh first." >&2

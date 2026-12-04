@@ -7,7 +7,7 @@ set -euo pipefail
 APP_SRC="${1:-dist/OpenFlow.app}"
 APP_DEST="/Applications/OpenFlow.app"
 PLIST_DIR="$HOME/Library/LaunchAgents"
-PLIST_PATH="$PLIST_DIR/com.openflow.dictation.plist"
+PLIST_PATH="$PLIST_DIR/com.khushbuilds.openflow.plist"
 
 if [[ ! -d "$APP_SRC" ]]; then
     echo "error: $APP_SRC not found. Run 'pyinstaller openflow.spec' first." >&2
