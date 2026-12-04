@@ -107,6 +107,9 @@ class OpenFlowTray(rumps.App):
         # runs, and quitting it there (or ⌘Q, or the menu) closes everything.
         self.set_dock(show_in_dock(getattr(daemon, "cfg", {}) or {}))
         rumps.events.before_quit.register(self._before_quit)
+        # Sparkle auto-update (release builds only; logs and carries on
+        # without it from source or if the framework won't load).
+        _call_on_main(_start_updater)
 
     def set_dock(self, show: bool) -> None:
         _call_on_main(lambda: set_dock_icon(show))
@@ -154,6 +157,7 @@ class OpenFlowTray(rumps.App):
             rumps.MenuItem("History…", callback=self._open_history),
             rumps.MenuItem("Dictionary…", callback=self._open_dictionary),
             rumps.MenuItem("Settings…", callback=self._open_settings, key=","),
+            rumps.MenuItem("Check for Updates…", callback=self._check_for_updates),
             None,
             rumps.MenuItem("Quit OpenFlow", callback=self._quit, key="q"),
         ]
@@ -191,6 +195,16 @@ class OpenFlowTray(rumps.App):
 
     # ── the main window (its own process) ────────────────────
     # Each opens a page of the main window: see open_hub.
+    def _check_for_updates(self, _sender) -> None:
+        try:
+            import updater
+            if updater.check_for_updates():
+                return
+            msg = updater.unavailable_reason()
+        except Exception as e:
+            msg = str(e)
+        rumps.alert(title="OpenFlow", message=f"Can't check for updates: {msg}", ok="OK")
+
     def _open_home(self, _sender) -> None:
         open_hub("home")
 
@@ -251,6 +265,14 @@ _SOURCE_VIA_CLI = {"ui.hub"}
 # through it instead (see login_item.INSTALLED_APP; OPENFLOW_FROM_SOURCE=1
 # keeps the source hub for development).
 from login_item import INSTALLED_APP  # noqa: E402
+
+
+def _start_updater() -> None:
+    try:
+        import updater
+        updater.start()
+    except Exception as e:
+        print(f"[tray] updater failed to start: {e}", flush=True)
 
 
 def _spawn_ui_subprocess(module: str, *args: str) -> None:

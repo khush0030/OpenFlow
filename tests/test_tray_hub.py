@@ -35,12 +35,20 @@ def test_open_openflow_is_the_first_item(menu_tray):
 
 
 def test_menu_order_matches_spec(menu_tray):
-    # Spec §6.8 + Models: Open OpenFlow, Tone, Language, Models, ─, History, Dictionary, Settings, ─, Quit.
+    # Spec §6.8 + Models + updates: Open OpenFlow, Tone, Language, Models, ─,
+    # History, Dictionary, Settings, Check for Updates, ─, Quit.
     labels = [k for k in menu_tray.menu.keys() if not str(k).startswith("SeparatorMenuItem")]
     assert labels == ["Open OpenFlow", "Tone", "Language", "Models", "History…", "Dictionary…",
-                      "Settings…", "Quit OpenFlow"]
+                      "Settings…", "Check for Updates…", "Quit OpenFlow"]
     keys = list(menu_tray.menu.keys())
-    assert str(keys[4]).startswith("SeparatorMenuItem") and str(keys[8]).startswith("SeparatorMenuItem")
+    assert str(keys[4]).startswith("SeparatorMenuItem") and str(keys[9]).startswith("SeparatorMenuItem")
+
+
+def test_check_for_updates_from_source_explains(menu_tray, monkeypatch):
+    alerts = []
+    monkeypatch.setattr(tray.rumps, "alert", lambda **kw: alerts.append(kw))
+    menu_tray.menu["Check for Updates…"].callback(None)
+    assert alerts and "Can't check for updates" in alerts[0]["message"]
 
 
 @pytest.mark.parametrize("label,page", [("Open OpenFlow", "home"), ("Dictionary…", "dictionary"),
