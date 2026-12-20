@@ -63,6 +63,8 @@ def rig(monkeypatch):
     monkeypatch.setattr(sounds, "_load", lambda cue: Snd(cue, played, st["default_ok"]))
     monkeypatch.setattr(sounds, "_out_uid", None)
     monkeypatch.setattr(sounds, "_out_ok", None)
+    monkeypatch.setattr(sounds, "_out_failed_at", 0.0)
+    monkeypatch.setattr(sounds, "_strikes", 0)
     sounds.configure(enabled=True, volume=0.35)
     st["played"], st["gate"] = played, gate
     yield st
@@ -130,16 +132,76 @@ def test_verdict_resets_when_the_default_output_changes(rig):
     assert rig["played"][-1] == ("stop", None)
 
 
-def test_a_play_that_returns_no_moves_cues_to_the_fallback(rig):
+def _probed_ok(rig):
     sounds.check_output()
     assert sounds.wait_idle(2.0)
     settle()
-    rig["default_ok"] = False                           # the monitor went to sleep
+
+
+def test_one_quick_no_is_a_strike_and_the_cue_replays_on_the_fallback(rig):
+    _probed_ok(rig)
+    rig["default_ok"] = False                           # a single slow start (397 ms)
     play("start")
+    assert rig["played"] == [("start", None), ("start", SPEAKERS.uid)]
+    rig["default_ok"] = True
     play("stop")
-    assert rig["played"] == [("start", None), ("stop", SPEAKERS.uid)]
+    assert rig["played"][-1] == ("stop", None)          # still on the Dell
+    assert sounds.output_status()["ok"] is True
+
+
+def test_three_quick_nos_in_a_row_move_cues_to_the_fallback(rig):
+    _probed_ok(rig)
+    rig["default_ok"] = False                           # the monitor went to sleep
+    for cue in ("start", "stop", "start"):
+        play(cue)
+    play("stop")
+    assert rig["played"][-1] == ("stop", SPEAKERS.uid)
+    assert rig["played"].count(("stop", None)) == 1     # not tried after the third
     assert sounds.output_status() == {"name": DELL.name, "ok": False,
                                       "fallback": SPEAKERS.name}
+
+
+def test_a_play_that_works_resets_the_strikes(rig):
+    _probed_ok(rig)
+    for ok in (False, False, True, False, False):
+        rig["default_ok"] = ok
+        play("start")
+    assert sounds.output_status()["ok"] is True
+
+
+def test_a_hanging_play_falls_back_at_once(rig, monkeypatch):
+    _probed_ok(rig)
+    monkeypatch.setattr(sounds, "QUICK_FAIL_S", -1.0)   # every NO counts as a hang
+    rig["default_ok"] = False
+    play("start")
+    play("stop")
+    assert rig["played"][-1] == ("stop", SPEAKERS.uid)
+
+
+def test_a_failed_output_is_probed_again_after_retry_s(rig, monkeypatch):
+    rig["probe"] = False
+    _probed_ok(rig)
+    sounds.check_output()                               # too soon: no new probe
+    assert sounds.wait_idle(2.0)
+    settle()
+    assert rig["probed"] == [DELL.uid]
+    monkeypatch.setattr(sounds, "RETRY_S", 0.0)         # the retry is due
+    rig["probe"] = True                                 # the Dell works again
+    sounds.check_output()
+    assert sounds.wait_idle(2.0)
+    settle()
+    play("start")
+    assert rig["probed"] == [DELL.uid, DELL.uid]
+    assert rig["played"][-1] == ("start", None)
+
+
+def test_cues_stay_on_the_fallback_while_the_retry_runs(rig, monkeypatch):
+    rig["probe"] = False
+    _probed_ok(rig)
+    monkeypatch.setattr(sounds, "RETRY_S", 0.0)
+    rig["gate"].clear()                                 # the retry probe hangs
+    play("start")
+    assert rig["played"] == [("start", SPEAKERS.uid)]
 
 
 def test_no_fallback_and_a_failing_default_skips_the_cue(rig):

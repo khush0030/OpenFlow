@@ -131,14 +131,26 @@ _worker: threading.Thread | None = None
 # device is never tried in-process until an out-of-process probe has shown
 # it starts; until then, and once it has failed, cues play on the built-in
 # output (output_devices.outputs), which macOS also uses for its own sounds.
-# The verdict holds until the default output changes. Built-in devices are
-# trusted without a probe.
+# Built-in devices are trusted without a probe.
+#
+# A failed verdict isn't forever (2026-12-19: one play that came back NO
+# after 397 ms kept every cue off the Dell until the default changed, and
+# the default never did). A failed device is probed again out of process
+# every RETRY_S, which can't stall us. In process, a play that returns NO
+# quickly counts as a strike and FAILS_TO_FALL_BACK strikes in a row are
+# needed; a play that hangs (over QUICK_FAIL_S) falls back at once, since a
+# hang is what stalls the mic.
 PROBE_TIMEOUT_S = 3.0      # a working device starts (and plays 0.1 s) well inside this
+RETRY_S = 180.0            # a failed default output is probed again after this
+QUICK_FAIL_S = 1.0         # a NO faster than this is a strike, slower is a hang
+FAILS_TO_FALL_BACK = 3     # strikes in a row before cues leave the default
 _AFPLAY = "/usr/bin/afplay"
 
 _out_lock = threading.Lock()
 _out_uid: str | None = None     # the default output the verdict is about
 _out_ok: bool | None = None     # True starts, False fails, None being probed
+_out_failed_at = 0.0            # monotonic time of the last failed verdict
+_strikes = 0                    # quick NOs in a row on the default output
 _skip_logged: str | None = None
 
 
@@ -162,39 +174,70 @@ def _probe(uid: str) -> bool:
         return False
 
 
-def _run_probe(out: output_devices.Output) -> None:
+def _set_verdict(ok: bool) -> None:
+    """Record the verdict on _out_uid. Call with _out_lock held."""
+    global _out_ok, _out_failed_at, _strikes
+    _out_ok = ok
+    if ok:
+        _strikes = 0
+    else:
+        _out_failed_at = time.monotonic()
+
+
+def _run_probe(out: output_devices.Output, retry: bool = False) -> None:
     ok = _probe(out.uid)
     with _out_lock:
-        global _out_ok
         if _out_uid != out.uid:
             return                       # the default changed meanwhile
-        _out_ok = ok
+        _set_verdict(ok)
     if ok:
-        print(f"[sounds] output {out.name!r} works; cues play there", flush=True)
-    else:
+        print(f"[sounds] output {out.name!r} works{' again' if retry else ''}; "
+              "cues play there", flush=True)
+    elif not retry:
         print(f"[sounds] output {out.name!r} failed to start audio; cues play on the "
-              "built-in output until the default output changes", flush=True)
+              f"built-in output, retrying every {RETRY_S:.0f}s", flush=True)
 
 
 def _verdict(out: output_devices.Output) -> bool | None:
-    """Whether the default output starts. A new one is probed in the
-    background (None meanwhile). Never blocks."""
-    global _out_uid, _out_ok
+    """Whether the default output starts. A new one, or a failed one
+    RETRY_S after it failed, is probed in the background (None meanwhile).
+    Never blocks."""
+    global _out_uid, _out_ok, _strikes
     if out.builtin:
         return True
     with _out_lock:
         if out.uid == _out_uid:
-            return _out_ok
-        _out_uid, _out_ok = out.uid, None
-    threading.Thread(target=_run_probe, args=(out,), name="sound-probe", daemon=True).start()
+            if _out_ok is not False or time.monotonic() - _out_failed_at < RETRY_S:
+                return _out_ok
+            retry = True
+        else:
+            _out_uid, retry, _strikes = out.uid, False, 0
+        _out_ok = None
+    threading.Thread(target=_run_probe, args=(out, retry), name="sound-probe",
+                     daemon=True).start()
     return None
 
 
-def _mark_failed(uid: str) -> None:
-    """A play on the default output came back NO: don't try it again."""
-    global _out_uid, _out_ok
+def _play_failed(uid: str, took: float) -> bool:
+    """A play on the default output came back NO after `took` s. True if
+    cues now leave it (a hang, or the last of FAILS_TO_FALL_BACK quick NOs
+    in a row); it is probed again RETRY_S later."""
+    global _out_uid, _strikes
     with _out_lock:
-        _out_uid, _out_ok = uid, False
+        if uid != _out_uid:
+            _out_uid, _strikes = uid, 0
+        _strikes += 1
+        if took <= QUICK_FAIL_S and _strikes < FAILS_TO_FALL_BACK:
+            return False
+        _set_verdict(False)
+        return True
+
+
+def _play_worked(uid: str) -> None:
+    global _strikes
+    with _out_lock:
+        if uid == _out_uid:
+            _strikes = 0
 
 
 def output_status() -> dict:
@@ -222,7 +265,8 @@ def probe_default_output() -> dict:
         global _out_uid, _out_ok
         ok = _probe(default.uid)
         with _out_lock:
-            _out_uid, _out_ok = default.uid, ok
+            _out_uid = default.uid
+            _set_verdict(ok)
         status["ok"] = ok
     return status
 
@@ -384,9 +428,25 @@ def _play_now(cue: Cue) -> None:
         return
     if ok is False and default_uid is not None:
         # The probe passed but the device has stopped starting since (a
-        # monitor going to sleep): every cue goes to the fallback from now.
-        _mark_failed(default_uid)
-        print(f"[sounds] play({cue}) failed on the default output after "
-              f"{1000 * took:.0f}ms; using the built-in output", flush=True)
-    elif took > 1.0:
+        # monitor going to sleep).
+        if _play_failed(default_uid, took):
+            print(f"[sounds] play({cue}) failed on the default output after "
+                  f"{1000 * took:.0f}ms; using the built-in output, retrying in "
+                  f"{RETRY_S:.0f}s", flush=True)
+        else:
+            print(f"[sounds] play({cue}) failed on the default output after "
+                  f"{1000 * took:.0f}ms; strike {_strikes}/{FAILS_TO_FALL_BACK}",
+                  flush=True)
+        _, fallback = output_devices.outputs()
+        if fallback is not None:        # so this cue is still heard
+            try:
+                snd.stop()
+                _set_device(snd, fallback.uid)
+                snd.play()
+            except Exception as e:
+                print(f"[sounds] play({cue}) failed on the fallback: {e}", flush=True)
+        return
+    if default_uid is not None:
+        _play_worked(default_uid)
+    if took > 1.0:
         print(f"[sounds] play({cue}) took {1000 * took:.0f}ms to start", flush=True)
