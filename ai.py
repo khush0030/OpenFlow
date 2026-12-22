@@ -28,6 +28,8 @@ class AIProcessor:
         # Verbatim's calls (grammar pass, layout), when they have their own
         # model (llm.make_verbatim_provider); else `provider`.
         self.verbatim_provider: ChatProvider | None = None
+        # Smart's quick chain (llm.make_smart_provider); else `provider`.
+        self.smart_provider: ChatProvider | None = None
 
     def _call(self, system: str, user: str, provider: ChatProvider | None = None) -> str:
         p = provider or (self.provider if getattr(self, "local_only", False) else self.sarvam)
@@ -88,6 +90,9 @@ class AIProcessor:
             system = system.rstrip() + "\n\n" + "\n\n".join(extras)
         if mode == "verbatim_grammar":
             return self._call(system, text, self._verbatim())
+        if mode == "smart":
+            return self._call(system, text,
+                              getattr(self, "smart_provider", None) or self.provider)
         return self._call(system, text, self.provider)
 
     def _verbatim(self) -> ChatProvider:

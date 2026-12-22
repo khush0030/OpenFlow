@@ -104,6 +104,7 @@ from paste import MAX_FIELD_CHARS, ax_field_text, ax_same_element
 from snippets import Snippets
 import formatting
 import screen_context
+import tidy
 from prefetch import GrammarPrefetch
 import command_mode
 from prompts import app_kind as prompts_app_kind
@@ -904,7 +905,10 @@ class Daemon:
         # answers: mid-sentence full stops everywhere but Raw, and um / uh in
         # the tones that rewrite.
         tone_now = (tone or self.state.tone).value
-        if tone_now not in ("raw", "verbatim"):
+        heard = corrected
+        if tone_now == "smart":
+            corrected = tidy.local(corrected)
+        elif tone_now not in ("raw", "verbatim"):
             corrected = formatting.drop_fillers(corrected)
         if tone_now != "raw":
             corrected = formatting.repair_seams(corrected)
@@ -985,6 +989,17 @@ class Daemon:
                   "skipping cleanup", flush=True)
             return done(corrected)
 
+        quick = m_tone == "smart" and bool((self.cfg.get("cleanup") or {}).get(
+            "smart_only_messy", cfg_mod.DEFAULTS["cleanup"]["smart_only_messy"]))
+        if quick and skip_trivial:
+            why = tidy.why_model(heard, corrected)
+            if why is None:
+                print("[daemon] clean take — local cleanup only", flush=True)
+                if structure:
+                    corrected = formatting.format_local(corrected, email=email).text
+                return done(corrected)
+            print(f"[daemon] messy take ({why}) — asking the model", flush=True)
+
         glossary = None
         if self._inject_glossary():
             lang_for_prompt = "hi" if m_lang in ("hi", "hi_roman", "hi_to_en") else "en"
@@ -997,8 +1012,8 @@ class Daemon:
             # Spoken line breaks are applied here, not left to the model.
             corrected = formatting.apply_commands(corrected)
             extra["format_notes"] = formatting.notes(structure)
-        try:
-            out = self.ai.cleanup(
+        def ask() -> str:
+            return self.ai.cleanup(
                 corrected,
                 mode=m_tone,
                 context_app=self._context_app(target),
@@ -1007,6 +1022,10 @@ class Daemon:
                 examples=self._style_examples(),
                 **extra,
             )
+        try:
+            # The local cleanup is already good to paste, so Smart waits for
+            # the model no longer than Verbatim does.
+            out = _capped_call(ask, corrected, "smart-cleanup") if quick else ask()
         except Exception as e:
             # Provider failover: no provider answered in its budget. Paste
             # the transcript as spoken, with the layout Python can do alone.
@@ -1020,10 +1039,22 @@ class Daemon:
             # content word the transcript lacks is dropped for the local
             # cleanup (fillers and seams already gone, layout by Python).
             allowed = [t.canonical for t in getattr(self.dictionary, "terms", None) or ()]
-            extra_words = formatting.new_words(corrected, out, allowed + list(screen_terms))
+            out = tidy.plain_hyphens(corrected, out)
+            allowed += list(screen_terms)
+            extra_words = tidy.unspoken(corrected, formatting.new_words(corrected, out, allowed))
+            if extra_words and quick:
+                out = tidy.undo_unspoken(corrected, out, extra_words)
+                extra_words = tidy.unspoken(
+                    corrected, formatting.new_words(corrected, out, allowed))
             if extra_words:
                 print(f"[daemon] cleanup added {len(extra_words)} word(s) not spoken — "
                       "pasting the local cleanup", flush=True)
+                if structure:
+                    corrected = formatting.format_local(corrected, email=email).text
+                return done(corrected)
+            if quick and tidy.lost_too_much(corrected, out):
+                print("[daemon] cleanup dropped too much — pasting the local cleanup",
+                      flush=True)
                 if structure:
                     corrected = formatting.format_local(corrected, email=email).text
                 return done(corrected)
@@ -1264,6 +1295,7 @@ class Daemon:
         self.ai.local_only = local_stt.local_only(self.cfg)
         self.ai.provider = llm.with_failover(primary, self.cfg, **kw)
         self.ai.verbatim_provider = llm.make_verbatim_provider(self.cfg, primary, **kw)
+        self.ai.smart_provider = llm.make_smart_provider(self.cfg, primary)
         if self.ai.verbatim_provider is not None:
             print(f"[daemon] verbatim LLM: {self.ai.verbatim_provider.name} "
                   f"({self.ai.verbatim_provider.model})", flush=True)

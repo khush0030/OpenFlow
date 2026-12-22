@@ -101,6 +101,13 @@ DEFAULTS: dict[str, Any] = {
         # 0.5 s max vs gpt-oss-120b 0.76 s / 2.45 s; punctuation alike, fewer
         # added words. Falls back to groq_model. Empty: groq_model.
         "groq_verbatim_model": "qwen/qwen3.8-27b",
+        # Tried by Smart when the two above are out of quota (100 requests a
+        # day per model on Groq's free tier). Empty: none.
+        "groq_spare_model": "openai/gpt-oss-20b",
+        # Smart asks a model only for takes that need one (tidy.py):
+        # restarts, corrections, padding, run-ons. The rest get the local
+        # cleanup and paste at once. False: every take goes to the model.
+        "smart_only_messy": True,
         "groq_api_key_env": "OPENFLOW_GROQ_API_KEY",
         "anthropic_model": "claude-haiku-4-5-20251001",
         "anthropic_api_key_env": "OPENFLOW_ANTHROPIC_API_KEY",

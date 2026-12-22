@@ -24,9 +24,11 @@ from sarvam import CHAT_URL, _http, chat_complete, find_api_key, resolve_api_key
 
 
 class LLMError(RuntimeError):
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(self, message: str, status_code: int | None = None,
+                 retry_after: float | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.retry_after = retry_after    # seconds, from a 429's header
 
     @property
     def model_missing(self) -> bool:
@@ -70,6 +72,17 @@ class SarvamChat:
         )
 
 
+def _retry_after(resp) -> float | None:
+    try:
+        return max(0.0, float(resp.headers.get("retry-after")))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+# A 429 that clears within this long is retried; past it the caller moves on.
+RETRY_429_MAX_S = 0.5
+
+
 def _post_json(label: str, url: str, headers: dict[str, str],
                payload: dict[str, Any], timeout: float, retries: int = 2) -> dict:
     """POST on the shared keep-alive client; retry 429/5xx/transport errors."""
@@ -81,8 +94,11 @@ def _post_json(label: str, url: str, headers: dict[str, str],
             last = e
         else:
             if resp.status_code == 429 or resp.status_code >= 500:
+                wait = _retry_after(resp)
                 last = LLMError(f"{label} {resp.status_code}: {resp.text[:300]}",
-                                resp.status_code)
+                                resp.status_code, wait)
+                if resp.status_code == 429 and wait is not None and wait > RETRY_429_MAX_S:
+                    raise last      # out of quota: asking again can't help
             elif resp.status_code >= 400:
                 raise LLMError(f"{label} {resp.status_code}: {resp.text[:300]}",
                                resp.status_code)
@@ -90,7 +106,8 @@ def _post_json(label: str, url: str, headers: dict[str, str],
                 return resp.json()
         if attempt + 1 < retries:
             time.sleep(0.3 * (attempt + 1))
-    raise LLMError(f"{label} request failed after retries: {last}")
+    raise LLMError(f"{label} request failed after retries: {last}",
+                   getattr(last, "status_code", None), getattr(last, "retry_after", None))
 
 
 # Reasoning models on Groq (gpt-oss): think briefly, keep the thinking out of
@@ -314,6 +331,27 @@ def make_verbatim_provider(cfg: dict[str, Any], primary: ChatProvider, *,
                         fallbacks=[primary])
 
 
+def make_smart_provider(cfg: dict[str, Any], primary: ChatProvider) -> ChatProvider | None:
+    """Smart's model for a messy take: cleanup's own Groq model, then
+    Verbatim's, then a spare. Each has its own daily quota on Groq (100 requests on
+    the free tier, 2026-12-22), so one running out doesn't stop cleanup. No
+    slow provider behind them: the take has already had its local cleanup.
+    None when cleanup isn't on Groq."""
+    from config import DEFAULTS
+    c = {**DEFAULTS["cleanup"], **(cfg.get("cleanup") or {})}
+    import local_stt
+    if (local_stt.local_only(cfg) or not isinstance(primary, OpenAICompatChat)
+            or primary.name != "groq"):
+        return None
+    models: list[str] = []
+    for m in (primary.model, c.get("groq_verbatim_model"), c.get("groq_spare_model")):
+        m = str(m or "").strip()
+        if m and m not in models:
+            models.append(m)
+    chain = [primary.with_model(m) for m in models]
+    return FailoverChat(chain[0], cfg, fallbacks=chain[1:], own_only=True)
+
+
 # -- Failover (spec 2026-10-02-provider-failover) -------------------------------
 
 # Seconds a provider gets before the next one is tried: base + per 1000
@@ -401,6 +439,28 @@ def _deadline_call(fn, limit: float, name: str):
     return call_with_deadline(fn, limit, name=f"llm-{name}")
 
 
+# Models out of quota, (provider, model) -> when to ask again. Shared by every
+# chain, so one take's 429 spares the next take the wasted request.
+_cooling: dict[tuple[str, str], float] = {}
+COOL_DEFAULT_S = 30.0
+COOL_MAX_S = 900.0
+
+
+def _cool_key(p) -> tuple[str, str]:
+    return (p.name, str(getattr(p, "model", "")))
+
+
+def cooling(p, now: float | None = None) -> bool:
+    until = _cooling.get(_cool_key(p))
+    return until is not None and (time.monotonic() if now is None else now) < until
+
+
+def _cool(p, e: LLMError) -> float:
+    secs = min(COOL_MAX_S, COOL_DEFAULT_S if e.retry_after is None else e.retry_after)
+    _cooling[_cool_key(p)] = time.monotonic() + secs
+    return secs
+
+
 class FailoverChat:
     """The chosen provider with a time budget, then each other provider
     with a key, each with its own budget. Raises LLMError when none
@@ -410,8 +470,9 @@ class FailoverChat:
 
     def __init__(self, primary: ChatProvider, cfg: dict[str, Any] | None = None, *,
                  find_key=find_api_key, budget=budget_s, call=_deadline_call,
-                 fallbacks: list[ChatProvider] = ()) -> None:
+                 fallbacks: list[ChatProvider] = (), own_only: bool = False) -> None:
         self.primary = primary
+        self._own_only = own_only           # never look past `fallbacks`
         self._fallbacks = list(fallbacks)   # tried before the other providers
         self._cfg = cfg if cfg is not None else {}
         self._find_key = find_key
@@ -435,6 +496,8 @@ class FailoverChat:
         if not failover_enabled(self._cfg):
             return
         yield from self._fallbacks
+        if self._own_only:
+            return
         try:
             yield from fallback_providers(self._cfg, self.primary.name,
                                           find_key=self._find_key)
@@ -444,12 +507,20 @@ class FailoverChat:
     def complete(self, system: str, user: str, *, max_tokens: int) -> str:
         errors: list[str] = []
         for p in self._chain():
+            if cooling(p):
+                errors.append(f"{p.name}: {getattr(p, 'model', '?')} is out of quota")
+                continue
             limit = self._budget(p.name, user)
             try:
                 out = self._call(lambda p=p: p.complete(system, user, max_tokens=max_tokens),
                                  limit, p.name)
             except Exception as e:
                 errors.append(f"{p.name}: {e}")
+                if isinstance(e, LLMError) and e.status_code == 429:
+                    secs = _cool(p, e)
+                    print(f"[llm] {p.name} {getattr(p, 'model', '?')} rate limited: not asked "
+                          f"again for {secs:.0f}s ({str(e)[-260:]})", flush=True)
+                    continue
                 if isinstance(e, LLMError) and e.model_missing:
                     print(f"[llm] {p.name} model {getattr(p, 'model', '?')!r} not found or "
                           f"not available to this key ({e.status_code or 'error'}) "
