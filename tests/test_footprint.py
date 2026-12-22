@@ -177,3 +177,17 @@ def test_memory_flat_over_many_fake_takes(tmp_path):
     assert g["daemon_objects"] < 200, g
     assert g["daemon_mb"] < 3.0, g
     assert g["widget_mb"] < 3.0, g
+
+
+def test_bundles_load_without_wrapping_every_class():
+    """objc.loadBundle's default scan made a Python object for each of the
+    process's 75k classes: the daemon sat at 397 MB (2026-12-22)."""
+    import ast
+    calls = [(p.name, c) for p in [*REPO.glob("*.py"), *REPO.glob("ui/**/*.py")]
+             for c in ast.walk(ast.parse(p.read_text()))
+             if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+             and c.func.attr == "loadBundle"]
+    assert calls
+    for name, c in calls:
+        kw = {k.arg: k.value for k in c.keywords}
+        assert "scan_classes" in kw and kw["scan_classes"].value is False, name

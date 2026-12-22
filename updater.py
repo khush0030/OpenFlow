@@ -34,7 +34,9 @@ def load_controller_class():
     if fw is None:
         raise RuntimeError("Sparkle.framework is not bundled (running from source?)")
     import objc  # type: ignore
-    objc.loadBundle("Sparkle", bundle_path=str(fw), module_globals={})
+    # scan_classes=False: the default wraps every class in the process in a
+    # Python object (75k of them, 100+ MB that never comes back).
+    objc.loadBundle("Sparkle", bundle_path=str(fw), module_globals={}, scan_classes=False)
     cls = objc.lookUpClass("SPUStandardUpdaterController")
     return cls
 

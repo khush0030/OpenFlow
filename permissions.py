@@ -133,7 +133,8 @@ def _av_capture_device():
     try:
         import objc  # type: ignore
         objc.loadBundle("AVFoundation", {},
-                        bundle_path="/System/Library/Frameworks/AVFoundation.framework")
+                        bundle_path="/System/Library/Frameworks/AVFoundation.framework",
+                        scan_classes=False)   # see updater.load_controller_class
         return objc.lookUpClass("AVCaptureDevice")
     except Exception:
         return None
