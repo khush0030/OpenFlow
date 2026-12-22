@@ -5,6 +5,7 @@ What "everything" is: the personal data OpenFlow keeps about what you said.
   - the AI voice profile (voice_profile.json)
   - saved take audio (~/.openflow/takes/, kept until a take has pasted)
   - learned-word suggestions waiting for a yes (dictionary_suggestions.json)
+  - what name learning has noticed so far (learn-state.json)
   - logs (openflow.log, errors.log, launchd logs and their rotations), which
     quote what you said
 Never touched: config.toml, the dictionary, snippets, the API key (Keychain
@@ -122,6 +123,10 @@ def inventory(paths: Paths) -> list[Item]:
     if sp.exists():
         n = _suggestion_count(sp)
         items.append(Item("suggestions", _plural(n, "learned-word suggestion"), [sp]))
+    # What replylearn.py and nightcheck.py heard so far, and how often.
+    ls = sp.with_name("learn-state.json")
+    if ls.exists():
+        items.append(Item("learning", "Names it was still learning", [ls]))
     logs = _log_files(paths.log_dir)
     if logs:
         items.append(Item("logs", "Logs (they quote what you said)", logs))

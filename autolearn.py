@@ -277,13 +277,13 @@ def _atomic_write(path: Path, data: dict) -> None:
 
 
 def read_suggestions(path: Path) -> list[dict]:
-    """Pending (not dismissed) suggestions, newest first. [] if unreadable."""
+    """Suggestions to show (not dismissed or quiet), newest first. [] if unreadable."""
     try:
         data = json.loads(Path(path).read_text())
         rows = [r for r in data.get("suggestions", []) if isinstance(r, dict)]
     except Exception:
         return []
-    rows = [r for r in rows if not r.get("dismissed") and r.get("term")]
+    rows = [r for r in rows if r.get("term") and not (r.get("dismissed") or r.get("quiet"))]
     return sorted(rows, key=lambda r: r.get("last_seen", ""), reverse=True)
 
 
@@ -359,12 +359,64 @@ class AutoLearner:
             self._save(rows)
             return "suggested"
 
+    def add(self, heard: str, term: str) -> bool:
+        """A fix found without the user (replylearn.py, nightcheck.py).
+        False when there is nothing to add or the user said no to it."""
+        with self._lock:
+            d = Dictionary.load_from(self.dictionary_path)
+            if self._known(d, heard, term):
+                return False
+            rows = self._load()
+            r = self._find(rows, term)
+            if r is not None and r.get("dismissed"):
+                return False
+            if r is not None:
+                rows.remove(r)
+                self._save(rows)
+            self._learn(d, term, [heard])
+            return True
+
+    def settle(self, safe: Callable[[str, str], bool]) -> list[tuple[str, str]]:
+        """Empty the list of words waiting for a yes. Returns the user's own
+        fixes that are `safe` to add now; the others leave the Dictionary
+        page but still count towards a second fix."""
+        with self._lock:
+            rows, out = [], []
+            for r in self._load():
+                if not r.get("dismissed"):
+                    if not r.get("count"):
+                        continue        # from a reply: replylearn keeps its own count
+                    out += [(h, r["term"]) for h in r["heard"] if safe(h, r["term"])]
+                    r["quiet"] = True
+                rows.append(r)
+            self._save(rows)
+            return out
+
+    def teach(self, term: str, change: Callable[[Dictionary], str]) -> str:
+        """The user said so (fixword.py). change(dictionary) edits it and
+        returns what it did; "not a name" saves nothing."""
+        with self._lock:
+            d = Dictionary.load_from(self.dictionary_path)
+            how = change(d)
+            if how == "not a name":
+                return how
+            rows = self._load()
+            r = self._find(rows, term)
+            if r is not None:           # suggested or dismissed before
+                rows.remove(r)
+                self._save(rows)
+            self._store(d)
+            return how
+
     def _learn(self, d: Dictionary, term: str, heard: list[str]) -> None:
         hints = [h for h in heard if h != term.lower()]
         d.add(term, hints)
+        self._store(d)
+        print(f"[autolearn] learned {term!r}", flush=True)
+
+    def _store(self, d: Dictionary) -> None:
         self.dictionary_path.parent.mkdir(parents=True, exist_ok=True)
         d.save_to(self.dictionary_path)
-        print(f"[autolearn] learned {term!r}", flush=True)
         if self.on_learned is not None:
             try:
                 self.on_learned(d)

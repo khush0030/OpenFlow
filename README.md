@@ -207,6 +207,7 @@ always_english_output = true
 record_hold = "alt_r"
 edit_mode = "<cmd>+<shift>+e"
 undo_paste = "<cmd>+<shift>+z"
+fix_word = "<ctrl>+<cmd>+c"      # select a wrong word, press, type the right one
 cycle_mode = "f6"
 
 [sarvam]

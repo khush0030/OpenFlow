@@ -10,7 +10,26 @@ from typing import Iterable
 from rapidfuzz import fuzz, process
 
 from config import DICT_PATH, ensure_dirs
+import soundalike
 from formatting import GRAMMAR_WORDS
+
+
+# A shorter word is one letter from too many others ("bath" / "Barth").
+FUZZY_MIN_CHARS = 6
+
+
+def near_miss(heard: str, key: str, canonical: str) -> bool:
+    """May `heard` stand for dictionary entry `key` when it isn't spelled
+    exactly like it? Never when it is ordinary English ("motion" is not
+    Remotion) or the name with an ending ("WhatsApped")."""
+    if len(heard) < FUZZY_MIN_CHARS or heard[0] != key[0]:
+        return False
+    if re.fullmatch(re.escape(canonical.lower()) + r"(?:s|ed|ing)", heard):
+        return False
+    parts = heard.split()
+    if len(parts) > 1 and any(w in GRAMMAR_WORDS for w in parts):
+        return False
+    return not all(soundalike.is_english(w) for w in parts)
 
 
 @dataclass
@@ -147,7 +166,21 @@ class Dictionary:
             # "Shopify" (a hint once made it one, three times).
             if all(tokens[k].lower() in GRAMMAR_WORDS for k in covered_word_idxs):
                 return None
-            match = process.extractOne(phrase.lower(), same_size, scorer=fuzz.ratio)
+            # A figure, comma or full stop inside is more than one name:
+            # "C-Dance 2.0" once lost its 2.
+            if re.search(r"[^\W\d_][^\w\s-]|[\d,;:!?]", phrase[:-1]):
+                return None
+            heard = re.sub(r"[\s-]+", " ", phrase.lower())
+            if heard in same_size:
+                match = (heard, 100.0, 0)
+            else:
+                match = process.extractOne(heard, same_size, scorer=fuzz.ratio)
+                # "WhatsApp app": one of the words is the name already.
+                if len(covered_word_idxs) > 1 and any(
+                        tokens[k].lower() in choices for k in covered_word_idxs):
+                    match = None
+                if match and not near_miss(heard, match[0], choices[match[0]]):
+                    match = None
             pair = [tokens[k].lower() for k in covered_word_idxs]
             if (not (match and match[1] >= threshold) and len(pair) == 2
                     and all(len(w) > 1 and w not in GRAMMAR_WORDS for w in pair)
@@ -158,11 +191,18 @@ class Dictionary:
                 # an everyday word ("shop if" is not Shopify) or a word that
                 # is a name already ("Supabase CLI" keeps its CLI).
                 match = process.extractOne("".join(pair), by_size.get(1, []), scorer=fuzz.ratio)
+                if match and all(soundalike.is_english(w) for w in pair) and match[1] < 100:
+                    match = None        # "clouds are" is not Cloudflare
             if match and match[1] >= threshold:
                 canonical = choices[match[0]]
+                if canonical.islower() and phrase[:1].isupper():
+                    canonical = canonical[:1].upper() + canonical[1:]
                 first = covered_word_idxs[0]
                 last = covered_word_idxs[-1]
-                tokens[first] = canonical
+                before = "".join(tokens[:first])
+                tokens[first] = soundalike.fit(
+                    canonical, before + phrase + "".join(tokens[last + 1:last + 4]),
+                    len(before), len(before) + len(phrase))
                 # Blank everything between first and last covered word (inclusive)
                 # so spacing collapses cleanly.
                 for idx in range(first + 1, last + 1):
@@ -184,4 +224,5 @@ class Dictionary:
             if replaced is None:
                 wi += 1
 
-        return "".join(tokens)
+        out = soundalike.by_sound("".join(tokens), [t.canonical for t in self.terms])
+        return soundalike.by_context(out, self.terms)

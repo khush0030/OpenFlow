@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 # Bindings the daemon registers. Anything else under [hotkeys] (an old
 # record_toggle, say) is never bound, so changing it is not a rebind.
-HOTKEY_ACTIONS = ("record_hold", "edit_mode", "cycle_mode", "undo_paste")
+HOTKEY_ACTIONS = ("record_hold", "edit_mode", "cycle_mode", "undo_paste", "fix_word")
 
 _GENERAL_KEYS = ("default_tone", "default_language", "always_english_output",
                  "hindi_script")

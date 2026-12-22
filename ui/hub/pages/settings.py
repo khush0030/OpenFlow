@@ -43,6 +43,7 @@ SECTIONS = (("general", "General"), ("shortcuts", "Shortcuts"), ("sounds", "Soun
 SHORTCUTS = {
     "record_hold": ("Hold to dictate", "Hold, speak, let go to paste"),
     "edit_mode": ("Edit selection", "Select text, then say how to change it"),
+    "fix_word": ("Fix a word", "Select a wrong word, then type the right one"),
     "undo_paste": ("Undo last paste", "Takes back what OpenFlow just typed"),
     "cycle_mode": ("Cycle tone", "Verbatim → Casual → Professional …"),
 }
@@ -568,8 +569,8 @@ class SettingsPage(Page):
             C.Row("Hands-free", "Double-tap to start, tap once to finish", self.hands_free),
             C.Row("Cancel", "Stop without pasting (Undo stays for 5 s)", self.cancel_rec),
         ]))
-        lay.addWidget(C.Group("Editing", [rows["edit_mode"], rows["undo_paste"],
-                                          rows["cycle_mode"]]))
+        lay.addWidget(C.Group("Editing", [rows["edit_mode"], rows["fix_word"],
+                                          rows["undo_paste"], rows["cycle_mode"]]))
         note = S.muted("Click a shortcut and press the new keys. "
                        "Changes apply right away, no restart.")
         note.setContentsMargins(2, 0, 0, 0)

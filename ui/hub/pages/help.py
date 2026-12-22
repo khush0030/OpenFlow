@@ -443,6 +443,7 @@ class HelpPage(Page):
             ("Finish hands-free", hold, "tap"),
             ("Cancel", ["esc"], ""),
             ("Edit selection", C.chord_caps(str(hk.get("edit_mode", ""))), ""),
+            ("Fix a word", C.chord_caps(str(hk.get("fix_word", ""))), ""),
             ("Undo last paste", C.chord_caps(str(hk.get("undo_paste", ""))), ""),
             ("Cycle tone", C.chord_caps(str(hk.get("cycle_mode", ""))), ""),
         ]

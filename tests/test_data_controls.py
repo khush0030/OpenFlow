@@ -124,3 +124,14 @@ def test_default_paths_point_into_config_dir(monkeypatch, tmp_path):
     assert p.history == tmp_path / "history.sqlite"
     assert p.takes_dir == tmp_path / "takes"
     assert p.voice_profile == tmp_path / "voice_profile.json"
+
+
+def test_name_learning_notes_are_deleted_too(tmp_path):
+    p = D.Paths(history=tmp_path / "h.sqlite", voice_profile=tmp_path / "v.json",
+                 takes_dir=tmp_path / "takes",
+                 suggestions=tmp_path / "dictionary_suggestions.json", log_dir=tmp_path)
+    for n in ("dictionary_suggestions.json", "learn-state.json"):
+        (tmp_path / n).write_text("{}")
+    assert [i.key for i in D.inventory(p)] == ["suggestions", "learning"]
+    assert D.delete_everything(p) == []
+    assert not (tmp_path / "learn-state.json").exists()

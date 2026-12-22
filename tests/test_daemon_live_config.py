@@ -192,7 +192,8 @@ def test_chord_change_rebinds_chords_only(env):
     write("hotkeys", cycle_mode="f7", undo_paste="")
     d._reload_config()
     assert old_chords.stopped and not old_hold.stopped
-    assert set(d._chords.bindings) == {"f7", "<cmd>+<shift>+e", dm._ESCAPE_CHORD}
+    assert set(d._chords.bindings) == {"f7", "<cmd>+<shift>+e", "<ctrl>+<cmd>+c",
+                                       dm._ESCAPE_CHORD}
     assert d._chords.started == dm.REBIND_INSTALL_DELAY_S
     assert d._widget.sent == []              # hold key unchanged
 
@@ -212,7 +213,7 @@ def test_invalid_chord_keeps_its_old_binding_but_applies_the_rest(env):
     write("hotkeys", cycle_mode="cmd+bogus+e", edit_mode="<cmd>+<shift>+k")
     d._reload_config()
     assert set(d._chords.bindings) == {"f6", "<cmd>+<shift>+k", "<cmd>+<shift>+z",
-                                       dm._ESCAPE_CHORD}
+                                       "<ctrl>+<cmd>+c", dm._ESCAPE_CHORD}
     assert any("cmd+bogus+e" in w for w in env["log"].warnings)
 
 

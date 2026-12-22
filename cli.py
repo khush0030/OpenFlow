@@ -195,6 +195,13 @@ def _cmd_dict_edit(args: argparse.Namespace) -> int:
     return _open_hub("dictionary")
 
 
+def _cmd_fix_box(args: argparse.Namespace) -> int:
+    """Launch the "fix that" box (subprocess target for daemon)."""
+    from ui.fix_box import main as fix_main
+    sys.argv = [sys.argv[0]]
+    return fix_main()
+
+
 def _cmd_edit_overlay(args: argparse.Namespace) -> int:
     """Launch the edit-mode overlay (subprocess target for daemon)."""
     from ui.edit_overlay import main as overlay_main
@@ -383,6 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     eo = sub.add_parser("edit-overlay", help="(internal) launch edit-mode overlay")
     eo.set_defaults(func=_cmd_edit_overlay)
+    sub.add_parser("fix-box", help="(internal) launch the fix-word box").set_defaults(func=_cmd_fix_box)
 
     sub.add_parser("settings", help="open the Settings page").set_defaults(func=_cmd_settings)
     sub.add_parser("history-viewer", help="open the History page").set_defaults(func=_cmd_history_viewer)

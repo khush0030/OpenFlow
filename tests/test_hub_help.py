@@ -191,6 +191,7 @@ def test_cheat_sheet_from_config(make_page, tmp_config):
         "Finish hands-free": (["⌘ right"], "tap"),
         "Cancel": (["esc"], ""),
         "Edit selection": (["⌘", "⇧", "E"], ""),
+        "Fix a word": (["⌃", "⌘", "C"], ""),
         "Undo last paste": (["⌘", "⇧", "Z"], ""),
         "Cycle tone": (["F7"], ""),
     }

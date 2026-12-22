@@ -100,11 +100,15 @@ from failover import call_with_deadline
 from sarvam import STT_URL, warm
 from dictionary import Dictionary
 from autolearn import AutoLearner, Correction, PasteWatch
+import paste as paste_mod
 from paste import MAX_FIELD_CHARS, ax_field_text, ax_same_element
 from snippets import Snippets
 import formatting
 import screen_context
 import tidy
+import nightcheck
+import replylearn
+import fixword
 from prefetch import GrammarPrefetch
 import command_mode
 from prompts import app_kind as prompts_app_kind
@@ -117,7 +121,7 @@ from flow_state import CARD, NOT_PASTED, WRITE_FAILED, FlowController, FlowHooks
 from flow_state import OFFLINE as FLOW_OFFLINE, SAVED as FLOW_SAVED
 from flow_state import PROCESSING as FLOW_PROCESSING
 from flow_state import IDLE as FLOW_IDLE, RECORDING as FLOW_RECORDING, SILENT as FLOW_SILENT
-from widget_channel import EDIT_OVERLAY_SOCKET_PATH, WidgetServer
+from widget_channel import EDIT_OVERLAY_SOCKET_PATH, FIX_BOX_SOCKET_PATH, WidgetServer
 from control_channel import ControlServer
 from config_apply import plan_changes, resolve_hotkeys
 import hang_watch
@@ -381,6 +385,10 @@ def _capped_call(fn, text: str, name: str):
 # words are never lost, only kept longer than needed.
 SAVE_WAIT_S = 10.0
 
+# How often Claude Code's new replies are read for names (replylearn.py).
+REPLY_LEARN_EVERY_S = 600.0
+NIGHT_CHECK_HOUR = 2         # the first chance after 2 am
+
 
 class _WidgetSender:
     """Writes to the widget socket on one thread, in order. _send_widget
@@ -527,6 +535,11 @@ def _spawn_edit_overlay() -> subprocess.Popen | None:
     return _spawn_ui(["edit-overlay"], "ui/edit_overlay.py")
 
 
+def _spawn_fix_box() -> subprocess.Popen | None:
+    """The "fix that" box; it connects back over FIX_BOX_SOCKET_PATH."""
+    return _spawn_ui(["fix-box"], "ui/fix_box.py")
+
+
 class Daemon:
     # A dictation that arrives while another is processing queues behind it
     # (run ids keep the widget right); only a stuck pipeline makes it fail.
@@ -610,6 +623,7 @@ class Daemon:
         self._tray: TrayApp | None = None
         self._stop_evt = threading.Event()
         self._pump_wake = threading.Event()   # widget state changed: pump now
+        threading.Thread(target=self._reply_learn_loop, name="reply-learn", daemon=True).start()
         self._cancel_pending = False
         self._build_flow_widget()
         # Last non-OpenFlow frontmost app — paste target (Wispr-style).
@@ -674,6 +688,10 @@ class Daemon:
                 self._edit_overlay.stop()
         except Exception as e:
             log_exception("daemon", "could not close the edit overlay", e)
+        try:
+            self._stop_fix_word()
+        except Exception as e:
+            log_exception("daemon", "could not close the fix-word box", e)
 
     # -- Pipeline pieces -------------------------------------------------
 
@@ -1986,6 +2004,37 @@ class Daemon:
             return
         print(f"[daemon] undo last paste -> {status}", flush=True)
 
+    # -- "Fix that": teach a misheard word (fixword.py) --------------------
+
+    def _start_fix_word(self) -> None:
+        fix = fixword.FixWord(
+            self._autolearner, spawn=_spawn_fix_box, capture=capture_paste_target,
+            copy_selection=self._copy_selection,
+            can_replace=lambda t: focused_editable(t) is not False,
+            put=paste, restore_clipboard=paste_mod.restore_clipboard,
+            keys_up=paste_mod._wait_modifiers_released,
+            busy=lambda: self.recorder.is_recording)
+        server = WidgetServer(FIX_BOX_SOCKET_PATH, on_message=fix.on_message,
+                              on_connect=fix.on_connect, on_disconnect=fix.on_gone)
+        try:
+            server.start()
+        except OSError as e:
+            log_exception("daemon.fix_word", "fix-word socket unavailable", e)
+            return
+        fix.server = server
+        self._fix_word = fix
+
+    def on_fix_word(self) -> None:
+        # Chords fire on the main thread; this waits for the keys to come up.
+        fix = getattr(self, "_fix_word", None)
+        if fix is not None:
+            threading.Thread(target=fix.press, name="fix-word-press", daemon=True).start()
+
+    def _stop_fix_word(self) -> None:
+        fix, self._fix_word = getattr(self, "_fix_word", None), None
+        if fix is not None:
+            fix.server.stop()       # an open box quits on the hang-up
+
     # -- Auto-learn: corrections right after a paste (autolearn.py) --------
 
     def _auto_learn(self) -> bool:
@@ -2009,6 +2058,58 @@ class Daemon:
         watch, self._paste_watch = getattr(self, "_paste_watch", None), None
         if watch is not None:
             watch.stop()
+
+    def _reply_learn_loop(self) -> None:
+        """Names from Claude Code's replies (replylearn.py), every
+        REPLY_LEARN_EVERY_S, never while the user is dictating."""
+        scanner = replylearn.ReplyLearner(
+            self._autolearner, cfg_mod.CONFIG_DIR / "learn-state.json",
+            busy=lambda: self.recorder.is_recording, stop=self._stop_evt.is_set)
+        while not self._stop_evt.wait(REPLY_LEARN_EVERY_S):
+            self._reply_learn_once(scanner)
+            self._night_check_once(cfg_mod.CONFIG_DIR / "learn-state.json")
+
+    def _reply_learn_once(self, scanner) -> None:
+        d = self.cfg.get("dictionary") or {}
+        if not self._auto_learn() or not d.get("learn_from_claude_code", False):
+            return
+        try:
+            found = scanner.scan([(e.ts, e.final) for e in self.history.recent(500)],
+                                 d.get("names_from") or ())
+        except Exception as e:
+            log_exception("daemon.autolearn", "could not learn from replies", e)
+            return
+        if any(found.values()):
+            print(f"[autolearn] from replies: {found['learned']} learned", flush=True)
+
+    def _night_check_once(self, state_path: Path) -> None:
+        """Words that keep coming out odd (nightcheck.py): at most one
+        request a day, never while the user is dictating."""
+        d = self.cfg.get("dictionary") or {}
+        if (not self._auto_learn() or not d.get("nightly_check", False)
+                or self.recorder.is_recording):
+            return
+        now = time.localtime()
+        today = time.strftime("%Y-%m-%d", now)
+        try:
+            state = replylearn.load_state(state_path)
+            if now.tm_hour < NIGHT_CHECK_HOUR or state.get("night") == today:
+                return
+            groq = make_cleanup_provider(self.cfg)
+            if groq.name != "groq":
+                return
+            state["night"] = today      # before asking: a failure waits a day too
+            replylearn.save_state(state_path, state)
+            found = nightcheck.run(
+                self._autolearner, state_path,
+                [e.final for e in reversed(self.history.recent(500))],
+                d.get("names_from") or (),
+                lambda system, user: groq.complete(system, user, max_tokens=600))
+        except Exception as e:
+            log_exception("daemon.autolearn", "nightly check failed", e)
+            return
+        print(f"[autolearn] nightly check: {found['asked']} odd words, "
+              f"{found['learned']} learned", flush=True)
 
     def _on_autolearn_correction(self, c: Correction) -> None:
         # Logs never carry what was typed; AutoLearner logs a learned term.
@@ -2956,6 +3057,8 @@ class Daemon:
             chords[hk["edit_mode"]] = self.on_edit_mode
         if hk.get("undo_paste"):
             chords[hk["undo_paste"]] = self.on_undo
+        if hk.get("fix_word"):
+            chords[hk["fix_word"]] = self.on_fix_word
         chords[_ESCAPE_CHORD] = self._on_escape  # cancel a recording (spec §4, state 7)
         return chords
 
@@ -3007,6 +3110,7 @@ class Daemon:
         # Hub -> daemon commands (status, Paste again, Run it again as…).
         self._start_control_channel()
         self._start_edit_overlay_channel()
+        self._start_fix_word()
         if getattr(self, "_auto_retry", None) is not None:
             self._auto_retry.start()
 
@@ -3052,6 +3156,7 @@ class Daemon:
             self._stop_control_channel()
             if getattr(self, "_edit_overlay", None) is not None:
                 self._edit_overlay.stop()   # the overlay quits on the hang-up
+            self._stop_fix_word()
             if self._hold:
                 self._hold.stop()
             if self._chords:

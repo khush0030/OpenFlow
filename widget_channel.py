@@ -22,6 +22,7 @@ from openflow_logger import log_exception
 
 SOCKET_PATH = str(Path(os.path.expanduser("~/.openflow")) / "widget.sock")
 EDIT_OVERLAY_SOCKET_PATH = str(Path(os.path.expanduser("~/.openflow")) / "edit-overlay.sock")
+FIX_BOX_SOCKET_PATH = str(Path(os.path.expanduser("~/.openflow")) / "fix-box.sock")
 
 # send() may run under the FlowController lock, so a hung peer must never
 # stall it for long. It is a kernel send timeout (SO_SNDTIMEO), so the

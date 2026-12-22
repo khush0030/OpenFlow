@@ -54,6 +54,8 @@ DEFAULTS: dict[str, Any] = {
         "edit_mode": "<cmd>+<shift>+e",
         "cycle_mode": "f6",
         "undo_paste": "<cmd>+<shift>+z",
+        # Select a wrong word, press, type the right one (fixword.py).
+        "fix_word": "<ctrl>+<cmd>+c",
     },
     "audio": {
         "sample_rate": 16000,
@@ -152,6 +154,17 @@ DEFAULTS: dict[str, Any] = {
         # (autolearn.py): fixed twice, or added from the hub's Dictionary
         # page, it joins the dictionary.
         "auto_learn": True,
+        # Also learn names from Claude Code's replies to dictated prompts
+        # (replylearn.py). Reads its conversations under ~/.claude on this
+        # Mac, so it is off until the user turns it on; nothing is sent.
+        "learn_from_claude_code": False,
+        # Once a day, ask the Groq cleanup model about words that keep coming
+        # out odd (nightcheck.py). Sends a few words around each one, in one
+        # request, so it has its own switch.
+        "nightly_check": False,
+        # Folders whose file and folder names are the user's own names
+        # (projects, clients, contacts): one conversation is then enough.
+        "names_from": [],
     },
     "widget": {
         # Flow widget dock position and look (spec 2026-09-30-flow-widget-design).
